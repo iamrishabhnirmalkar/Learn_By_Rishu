@@ -279,7 +279,7 @@ console.log("\n=== CONCEPT 5: Structured Clone vs Transferable Simulation ===");
   const clonedBuffer = senderBuffer.slice(0);
 
   // Transferable ownership handoff (simulated via Node-native MessageChannel!)
-  const { MessageChannel } = require("worker_threads");
+  const { MessageChannel, receiveMessageOnPort } = require("worker_threads");
   const { port1, port2 } = new MessageChannel();
 
   const transferableBuffer = new ArrayBuffer(1024);
@@ -289,14 +289,13 @@ console.log("\n=== CONCEPT 5: Structured Clone vs Transferable Simulation ===");
   // Passing [transferableBuffer] transfers ownership instead of copying!
   port1.postMessage(transferableBuffer, [transferableBuffer]);
   const afterLen = transferableBuffer.byteLength;
+  const msg = receiveMessageOnPort(port2);
 
-  port2.once("message", (receivedBuf) => {
-    console.log("Structured Clone copy len :", clonedBuffer.byteLength);
-    console.log("Transferable sender before:", beforeLen, "-> after transfer (neutered):", afterLen);
-    console.log("Transferable receiver len :", receivedBuf.byteLength, "byte[0]=", new Uint8Array(receivedBuf)[0]);
-    port1.close();
-    port2.close();
-  });
+  console.log("Structured Clone copy len :", clonedBuffer.byteLength);
+  console.log("Transferable sender before:", beforeLen, "-> after transfer (neutered):", afterLen);
+  console.log("Transferable receiver len :", msg.message.byteLength, "byte[0]=", new Uint8Array(msg.message)[0]);
+  port1.close();
+  port2.close();
 }
 
 // ============================================================================
@@ -381,7 +380,38 @@ console.log("\n=== SECTION 7: Putting Everything Together ===");
     console.log("4. Safe registration guard:", registerServiceWorkerSafely("/sw.js"));
   }
 
-  runTogether();
+  class SimpleWorkerPool {
+    constructor(concurrency, handler) {
+      this.concurrency = concurrency;
+      this.handler = handler;
+      this.active = 0;
+      this.queue = [];
+    }
+    run(payload) {
+      return new Promise((resolve, reject) => {
+        const exec = async () => {
+          this.active++;
+          try {
+            resolve(await this.handler(payload));
+          } catch (err) {
+            reject(err);
+          } finally {
+            this.active--;
+            if (this.queue.length > 0) this.queue.shift()();
+          }
+        };
+        if (this.active < this.concurrency) exec();
+        else this.queue.push(exec);
+      });
+    }
+  }
+
+  runTogether().then(async () => {
+    console.log("\n=== SECTION 9: Quiz Verification (Bounded Worker Queue) ===");
+    const pool = new SimpleWorkerPool(2, async (x) => x * 10);
+    const res = await Promise.all([1, 2, 3, 4].map((n) => pool.run(n)));
+    console.log("Q6 WorkerPool results:", res);
+  });
 }
 
 // Concept Summary Table:
@@ -432,38 +462,5 @@ console.log("\n=== SECTION 7: Putting Everything Together ===");
 //     -> Avatar: `stale-while-revalidate`; Bank `POST`: `network-only`.
 //
 // Q6 (Coding): Write a `WorkerPool` task dispatcher stub that limits concurrent
-//     jobs to `concurrency` and queues excess tasks cleanly.
-
-console.log("\n=== SECTION 9: Quiz Verification (Bounded Worker Queue) ===");
-{
-  class SimpleWorkerPool {
-    constructor(concurrency, handler) {
-      this.concurrency = concurrency;
-      this.handler = handler;
-      this.active = 0;
-      this.queue = [];
-    }
-    run(payload) {
-      return new Promise((resolve, reject) => {
-        const exec = async () => {
-          this.active++;
-          try {
-            resolve(await this.handler(payload));
-          } catch (err) {
-            reject(err);
-          } finally {
-            this.active--;
-            if (this.queue.length > 0) this.queue.shift()();
-          }
-        };
-        if (this.active < this.concurrency) exec();
-        else this.queue.push(exec);
-      });
-    }
-  }
-
-  const pool = new SimpleWorkerPool(2, async (x) => x * 10);
-  Promise.all([1, 2, 3, 4].map((n) => pool.run(n))).then((res) => {
-    console.log("Q6 WorkerPool results:", res);
-  });
-}
+//     jobs to `concurrency` and queues excess tasks cleanly (verified above in
+//     the async runner so Section 7 & Section 9 outputs stay ordered!).

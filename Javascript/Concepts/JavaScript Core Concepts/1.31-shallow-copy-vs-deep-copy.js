@@ -183,7 +183,7 @@ console.log("\n=== CONCEPT 4: structuredClone() Capabilities & Limits ===");
   console.log("Circular preserved:", cloned.self === cloned && cloned !== state); // true
   console.log("Date preserved:", cloned.createdAt instanceof Date); // true
   console.log("RegExp preserved:", cloned.pattern instanceof RegExp); // true
-  console.log("Set independent:", state.tags.has("c")); // false
+  console.log("Set independent (orig has 'c'?):", state.tags.has("c")); // false
   console.log("NaN & undefined kept:", Number.isNaN(cloned.score), "optional" in cloned);
 
   try {
@@ -312,6 +312,17 @@ console.log("\n=== CONCEPT 6: Structural Sharing Pattern ===");
 // ============================================================================
 // Let's compare Reference Copy, Shallow Copy, JSON Clone, and `structuredClone`
 // side by side on the exact same nested object.
+//
+// Concept Summary Table:
+//   +--------------------+---------------+------------------+-------------------+
+//   | Technique          | Nested Refs   | Circular / Map?  | Functions/Symbols?|
+//   +--------------------+---------------+------------------+-------------------+
+//   | `const b = a`      | Shared (same) | N/A (same ref)   | Same ref          |
+//   | `{...a}` / `slice` | Shared        | Top-level only   | Copied (own enum) |
+//   | `JSON.parse(...)`  | Cloned        | Crashes / `{}`   | Dropped!          |
+//   | `structuredClone`  | Cloned        | Supported!       | DataCloneError!   |
+//   | Custom `WeakMap`   | Cloned        | Supported!       | Preserved!        |
+//   +--------------------+---------------+------------------+-------------------+
 
 console.log("\n=== SECTION 7: Putting Everything Together ===");
 {

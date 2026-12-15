@@ -129,10 +129,14 @@ console.log("\n=== CONCEPT 3: Precedence & Grouping ===");
   console.log("(true || false) && false ->", (true || false) && false); // false
   console.log("!'' && 'ok' || 'no'      ->", (!"" && "ok") || "no"); // "ok"
 
-  const a = null;
-  const b = "";
-  console.log("(a || b) ?? 'default'    ->", (a || b) ?? "default"); // ""
-  console.log("a || (b ?? 'default')    ->", a || (b ?? "default")); // "default"
+  const a = false;
+  const b = undefined;
+  // `(false || undefined)` -> `undefined` -> `undefined ?? "default"` -> `"default"`
+  console.log("(a || b) ?? 'default'    ->", JSON.stringify((a || b) ?? "default")); // "default"
+  // `(undefined ?? "default")` -> `"default"` -> `false || "default"` -> `"default"`
+  // Compare when b = "": `(false || "") ?? "default"` -> `""`, while `(null || "") || "default"` -> `"default"`
+  console.log("(false || '') ?? 'def'  ->", JSON.stringify((false || "") ?? "def")); // ""
+  console.log("(false || '') || 'def'  ->", JSON.stringify((false || "") || "def")); // "def"
 }
 
 // ============================================================================
@@ -362,10 +366,8 @@ console.log("\n=== SECTION 9: Quiz Verification ===");
   })();
 
   function firstDefined(...values) {
-    let result;
     for (const v of values) {
-      result ??= v;
-      if (result !== undefined) return result;
+      if (v !== null && v !== undefined) return v;
     }
     return undefined;
   }

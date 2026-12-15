@@ -1,55 +1,108 @@
 /**
- * @Topic 2.9 AbortController, Request Cancellation and Race Conditions
- * @Summary Covers AbortController/AbortSignal mechanics, building abort-aware
- * async functions without memory leaks, preventing search-as-you-type race
- * conditions, AbortSignal.timeout & AbortSignal.any, and debounced cancellation.
+ * ============================================================================
+ * 2.9 AbortController, Request Cancellation & Race Conditions
+ *     — Complete Deep Explanation
+ * ============================================================================
+ *
+ * Let's understand cooperative cancellation in JavaScript — how `AbortController`
+ * separates cancellation authority from observation, prevents memory leaks, and
+ * eliminates stale-response race conditions in interactive UIs and servers.
+ *
+ * We will break this topic into 6 core concepts:
+ *   1. Why Cancellation Matters (Bandwidth, Stale UI State, Component Unmounts)
+ *   2. `AbortController` & `AbortSignal` Architecture (Authority vs Read-Only View)
+ *   3. Building Abort-Aware Async APIs Without Memory Leaks (Listener Cleanup)
+ *   4. Async Race Conditions (Search-as-You-Type Out-of-Order Responses)
+ *   5. Composing Signals: `AbortSignal.timeout()`, `AbortSignal.any()` & `.abort()`
+ *   6. Debouncing + Auto-Cancelling Latest-Only Helper & `requestId` Fallback
+ *
+ * Followed by:
+ *   7. Putting Everything Together
+ *   8. Connected Concepts — What to Study Next
+ *   9. Test Your Understanding (Quiz + Runnable Verification)
+ *
+ * Run this file in Node.js:
+ *   node 2.09-abortcontroller-request-cancellation-and-race-conditions.js
  */
 
-async function runDemos(demos) {
-  for (const demo of demos) {
-    await demo();
+async function runSections(sections) {
+  for (const section of sections) {
+    await section();
   }
 }
 
 // ============================================================================
-// Q1 (Conceptual): How do AbortController and AbortSignal work?
+// CONCEPT 1: Why Cancellation Matters in Async Systems
 // ============================================================================
-/*
- * Answer:
- * - `const controller = new AbortController()` creates a controller/signal pair.
- * - Pass `controller.signal` (read-only view) to async APIs (`fetch`, streams,
- *   timers, custom functions).
- * - Calling `controller.abort(reason)` flips `signal.aborted = true`, sets
- *   `signal.reason`, and fires an `"abort"` event on `signal`.
- * - Why it matters: stops wasted network/CPU work, prevents memory leaks on
- *   unmounted UI components, and eliminates stale-response race conditions.
- */
+// JavaScript Promises themselves do NOT have a `.cancel()` method!
+// Why? Because multiple consumers might hold references to the same Promise;
+// letting one consumer cancel it could break another.
+//
+// Instead, the Web & Node.js standard uses `AbortController` + `AbortSignal`:
+//   - Stops wasted network/CPU/DB work when a user navigates away or types again.
+//   - Prevents updating state on an unmounted React/UI component.
+//   - Eliminates race conditions where a slow earlier request overwrites a
+//     faster newer request!
 
-function demoQ1() {
-  console.log("--- Q1: AbortController & AbortSignal basics ---");
+async function section1() {
+  console.log("=== CONCEPT 1: Cooperative Cancellation Model ===");
   const controller = new AbortController();
-  const { signal } = controller;
-
-  signal.addEventListener(
-    "abort",
-    () => console.log("Abort event fired! Reason:", signal.reason),
-    { once: true }
-  );
-
-  console.log("Before abort -> signal.aborted:", signal.aborted);
-  controller.abort("User navigated away");
-  console.log("After abort  -> signal.aborted:", signal.aborted);
+  console.log("Initial signal.aborted:", controller.signal.aborted);
+  controller.abort("Route changed");
+  console.log("After abort():", controller.signal.aborted, "| reason:", controller.signal.reason);
 }
 
 // ============================================================================
-// Q2 (Coding): Build an abort-aware mock async API with proper cleanup
+// CONCEPT 2: `AbortController` & `AbortSignal` Internal Mechanics
 // ============================================================================
-/*
- * Question: Implement `mockCancellableFetch(url, { delayMs, signal })` that:
- * 1. Rejects immediately if `signal?.aborted` is already `true`.
- * 2. Clears its internal `setTimeout` and removes its `"abort"` listener when
- *    resolved OR aborted (preventing memory leaks!).
- */
+// Why two objects instead of one? Separation of Capabilities!
+//
+//   +-------------------------+            +---------------------------------+
+//   | AbortController         |  exposes   | AbortSignal (Read-Only View)    |
+//   | - controller.abort(why) | ---------> | - signal.aborted (boolean)      |
+//   |   (ONLY caller can call)|            | - signal.reason (any value)     |
+//   +-------------------------+            | - signal.throwIfAborted()       |
+//                                          | - "abort" EventTarget event     |
+//                                          +---------------------------------+
+//
+// Important Idempotency Rule:
+//   Calling `controller.abort("first")` locks `signal.aborted = true` and
+//   `signal.reason = "first"`. A second `controller.abort("second")` is a NO-OP!
+//   If `abort()` is called with NO arguments, `signal.reason` defaults to a
+//   `DOMException("This operation was aborted", "AbortError")`.
+
+async function section2() {
+  console.log("\n=== CONCEPT 2: Signal Events & Idempotent abort() ===");
+  const controller = new AbortController();
+  const { signal } = controller;
+
+  let eventCount = 0;
+  signal.addEventListener(
+    "abort",
+    () => {
+      eventCount += 1;
+      console.log("  'abort' event fired! reason:", signal.reason);
+    },
+    { once: true }
+  );
+
+  controller.abort("first-reason");
+  controller.abort("second-reason-ignored");
+  console.log("  signal.reason stayed:", signal.reason, "| events fired:", eventCount);
+}
+
+// ============================================================================
+// CONCEPT 3: Building Abort-Aware Async APIs Without Memory Leaks
+// ============================================================================
+// How do you write your own cancellable async function?
+//   Checklist:
+//     1. Fast-fail at the top: `if (signal?.aborted) return reject(signal.reason);`
+//        (Because an already-aborted signal will NEVER fire a new `"abort"` event!)
+//     2. Attach `"abort"` listener (`{ once: true }`) that clears timers/resources
+//        and rejects immediately.
+//     3. CRITICAL MEMORY LEAK FIX: On normal completion, call
+//        `signal?.removeEventListener("abort", onAbort)`! Otherwise, a long-lived
+//        `AbortSignal` keeps every completed Promise closure alive in RAM!
 
 function mockCancellableFetch(url, { delayMs = 30, signal } = {}) {
   return new Promise((resolve, reject) => {
@@ -71,41 +124,52 @@ function mockCancellableFetch(url, { delayMs = 30, signal } = {}) {
   });
 }
 
-async function demoQ2() {
-  console.log("\n--- Q2: Abort-aware async function with listener cleanup ---");
+async function section3() {
+  console.log("\n=== CONCEPT 3: Abort-Aware Async Function & Cleanup ===");
   const controller = new AbortController();
+
   const req = mockCancellableFetch("/api/report", {
     delayMs: 80,
     signal: controller.signal,
   });
 
-  setTimeout(() => controller.abort(new DOMException("Cancelled by user", "AbortError")), 15);
+  setTimeout(
+    () => controller.abort(new DOMException("Cancelled by user", "AbortError")),
+    15
+  );
 
   try {
     await req;
   } catch (err) {
-    console.log("Caught cancellation:", err.name, "-", err.message);
+    console.log("  Caught cancellation:", err.name, "-", err.message);
   }
 }
 
 // ============================================================================
-// Q3 (Race Condition Puzzle): Out-of-order responses in search-as-you-type
+// CONCEPT 4: Asynchronous Race Conditions (Search-as-You-Type)
 // ============================================================================
-/*
- * Question: User types "re" (takes 60ms) then "react" (takes 15ms).
- * Without cancellation or sequence tracking, "react" resolves first and then
- * stale "re" overwrites the UI! Demonstrate both fixes:
- *   1. AbortController cancelling the previous in-flight request.
- *   2. Monotonic `requestId` guard (useful when an API isn't abortable).
- */
+// Timeline of a Classic UI Race Condition Bug:
+//
+//   t=0ms   User types "re"    -> Request #1 starts (takes 60ms)
+//   t=10ms  User types "react" -> Request #2 starts (takes 15ms)
+//   t=25ms  Request #2 finishes -> UI shows results for "react" (GOOD!)
+//   t=60ms  Request #1 finishes -> UI OVERWRITES "react" with stale "re" (BUG!)
+//
+// Fix 1 (Preferred when API supports signals):
+//   Keep `activeController`; before starting Request #2, call
+//   `activeController?.abort(...)` to cancel Request #1 completely!
+//
+// Fix 2 (Fallback for non-abortable APIs):
+//   Track a monotonic `latestRequestId += 1`. When a response returns, only
+//   apply it to state `if (myId === latestRequestId)`.
 
-async function demoQ3() {
-  console.log("\n--- Q3: Solving search-as-you-type race conditions ---");
+async function section4() {
+  console.log("\n=== CONCEPT 4: Solving Search-as-You-Type Race Conditions ===");
   let activeController = null;
   let uiState = "";
 
   async function searchWithAbort(query, delayMs) {
-    activeController?.abort(new DOMException("Superseded", "AbortError"));
+    activeController?.abort(new DOMException("Superseded by newer query", "AbortError"));
     activeController = new AbortController();
     try {
       const res = await mockCancellableFetch(`/search?q=${query}`, {
@@ -115,34 +179,33 @@ async function demoQ3() {
       uiState = res.data;
     } catch (err) {
       if (err.name === "AbortError") {
-        console.log(`Aborted stale query "${query}"`);
+        console.log(`  Aborted stale query "${query}"`);
         return;
       }
       throw err;
     }
   }
 
-  const p1 = searchWithAbort("re", 60); // Slower first request
+  const p1 = searchWithAbort("re", 60); // Slow first request
   await new Promise((r) => setTimeout(r, 10));
-  const p2 = searchWithAbort("react", 15); // Faster newer request
+  const p2 = searchWithAbort("react", 15); // Fast newer request
 
   await Promise.all([p1, p2]);
-  console.log("Final UI state (must be 'react'):", uiState);
+  console.log("  Final UI state (must be 'react'):", uiState);
 }
 
 // ============================================================================
-// Q4 (Coding): Combining signals with `AbortSignal.timeout` & `AbortSignal.any`
+// CONCEPT 5: Modern Signal Combinators (`timeout`, `any`, `abort`)
 // ============================================================================
-/*
- * Question: How do you abort a request if EITHER the user cancels OR a 25ms
- * timeout expires?
- *
- * Answer: Use `AbortSignal.any([userController.signal, AbortSignal.timeout(25)])`
- * (available in Node 20+ and modern browsers).
- */
+// Modern runtimes (Node 20+ and all modern browsers) include static helpers:
+//   - `AbortSignal.timeout(ms)`: Auto-aborts after `ms` with a `TimeoutError`.
+//   - `AbortSignal.any([sig1, sig2, ...])`: Returns a composite signal that
+//     aborts as soon as ANY input signal aborts (great for combining user cancel
+//     + request timeout + component unmount!).
+//   - `AbortSignal.abort(reason)`: Creates an already-aborted signal.
 
-async function demoQ4() {
-  console.log("\n--- Q4: AbortSignal.timeout & AbortSignal.any ---");
+async function section5() {
+  console.log("\n=== CONCEPT 5: AbortSignal.timeout & AbortSignal.any ===");
   const userController = new AbortController();
   const combinedSignal = AbortSignal.any([
     userController.signal,
@@ -155,17 +218,21 @@ async function demoQ4() {
       signal: combinedSignal,
     });
   } catch (err) {
-    console.log("Combined signal triggered:", err.name);
+    console.log("  Combined signal triggered:", err.name);
   }
+
+  const preAborted = AbortSignal.abort("already-cancelled");
+  console.log("  Pre-aborted signal:", preAborted.aborted, "| reason:", preAborted.reason);
 }
 
 // ============================================================================
-// Q5 (Coding): Debounced + auto-cancelling latest-only search helper
+// CONCEPT 6: Debounced + Auto-Cancelling Latest-Only Runner
 // ============================================================================
-/*
- * Question: Build `createLatestRunner(fn, debounceMs)` that debounces rapid
- * calls AND aborts any previously started in-flight operation.
- */
+// Combining debouncing (Concept: wait for typing pause) + `AbortController`
+// (Concept: cancel even if already in flight) gives rock-solid search UX:
+//   - Rapid bursts inside `debounceMs` never hit the network at all.
+//   - If a new keystroke arrives AFTER the previous request fired, it aborts
+//     the in-flight request cleanly.
 
 function createLatestRunner(asyncFn, debounceMs = 20) {
   let timer = null;
@@ -193,44 +260,112 @@ function createLatestRunner(asyncFn, debounceMs = 20) {
   };
 }
 
-async function demoQ5() {
-  console.log("\n--- Q5: Debounced + AbortController search helper ---");
-  let executedCount = 0;
+async function section6() {
+  console.log("\n=== CONCEPT 6: Debounced + Auto-Cancelling Helper ===");
+  let networkCalls = 0;
+
   const search = createLatestRunner(async (q, signal) => {
-    executedCount += 1;
+    networkCalls += 1;
     return mockCancellableFetch(`/q=${q}`, { delayMs: 15, signal });
   }, 20);
 
-  // Rapid burst of keystrokes: only the final one fires
   search("j");
   search("ja");
   const final = await search("javascript");
-  console.log("Final result:", final, "| Actual network calls:", executedCount);
+  console.log("  Final result:", final, "| Actual network calls:", networkCalls);
 }
 
 // ============================================================================
-// Q6 (Tricky Edge Cases): Repeated `abort()` calls & already-aborted signals
+// SECTION 7: Putting Everything Together
 // ============================================================================
-/*
- * Question: What happens if `controller.abort("first")` is called and then
- * `controller.abort("second")` is called?
- *
- * Answer:
- * - Only the FIRST `abort()` takes effect! Subsequent `abort()` calls are no-ops
- *   and `signal.reason` remains `"first"`.
- * - Passing an already-aborted signal (`AbortSignal.abort("pre-aborted")`)
- *   still works cleanly and never fires a new `"abort"` event.
- */
+// Summary Table:
+//   +---------------------------+-------------------------------------------+
+//   | Scenario                  | Tool / Pattern                            |
+//   +---------------------------+-------------------------------------------+
+//   | Cancel on unmount/leave   | `controller.abort()` + `fetch({ signal })`|
+//   | Timeout + manual cancel   | `AbortSignal.any([userSig, timeout(ms)])` |
+//   | Fast-fail in async loop   | `signal?.throwIfAborted()`                |
+//   | Non-abortable legacy API  | Monotonic `latestId` response check       |
+//   | Search input burst        | `createLatestRunner` (debounce + abort)   |
+//   +---------------------------+-------------------------------------------+
 
-function demoQ6() {
-  console.log("\n--- Q6: Idempotent abort() & AbortSignal.abort() ---");
-  const c = new AbortController();
-  c.abort("first-reason");
-  c.abort("second-reason");
-  console.log("signal.reason stays first:", c.signal.reason);
+async function section7() {
+  console.log("\n=== SECTION 7: Putting Everything Together ===");
 
-  const preAborted = AbortSignal.abort("already-cancelled");
-  console.log("Pre-aborted:", preAborted.aborted, "| reason:", preAborted.reason);
+  // Example using signal.throwIfAborted() inside a multi-step async workflow
+  const ac = new AbortController();
+  async function multiStepJob(signal) {
+    await mockCancellableFetch("/step-1", { delayMs: 10, signal });
+    ac.abort(new DOMException("Stopped between steps", "AbortError"));
+    signal.throwIfAborted(); // Throws synchronously if aborted between steps!
+    return "Never reached";
+  }
+
+  try {
+    await multiStepJob(ac.signal);
+  } catch (err) {
+    console.log("  throwIfAborted() halted step 2:", err.name, "-", err.message);
+  }
 }
 
-runDemos([demoQ1, demoQ2, demoQ3, demoQ4, demoQ5, demoQ6]);
+// ============================================================================
+// SECTION 8: Connected Concepts — What to Study Next
+// ============================================================================
+//   1. Fetch API & Timeout Wrappers        (See 2.08)
+//   2. Async Iterators & Cleanup           (See 2.10)
+//   3. Timers, Debounce & timers/promises  (See 2.11)
+//   4. Promise Combinators                 (See 2.05)
+
+// ============================================================================
+// SECTION 9: Test Your Understanding (Predict Output Before Running!)
+// ============================================================================
+// Q1: Why is `AbortController` split into a controller and a `signal`?
+//     -> So the caller retains `.abort()` authority while the callee only
+//        observes `.aborted`, `.reason`, and `"abort"` events.
+//
+// Q2: What happens if you call `controller.abort("A")` then `controller.abort("B")`?
+//     -> Only `"A"` takes effect; subsequent `.abort()` calls are ignored.
+//
+// Q3: Why must `mockCancellableFetch` check `if (signal?.aborted)` upfront?
+//     -> An already-aborted signal will not emit another `"abort"` event.
+//
+// Q4: Why call `signal?.removeEventListener("abort", onAbort)` when work finishes?
+//     -> To avoid leaking closures attached to a shared long-lived `AbortSignal`.
+//
+// Q5: How do you race a user-cancellable signal against a 25ms timeout cleanly?
+//     -> `AbortSignal.any([userSignal, AbortSignal.timeout(25)])`.
+//
+// Q6 (Coding): Implement a monotonic `requestId` guard for a non-abortable API
+//     and verify stale slow responses are discarded.
+
+async function section9() {
+  console.log("\n=== SECTION 9: Quiz Verification ===");
+  let latestId = 0;
+  let display = "";
+
+  async function nonAbortableSearch(q, delayMs) {
+    const myId = ++latestId;
+    const res = await new Promise((r) => setTimeout(() => r(q), delayMs));
+    if (myId !== latestId) {
+      return `discarded(${res})`;
+    }
+    display = res;
+    return `applied(${res})`;
+  }
+
+  const p1 = nonAbortableSearch("old", 40);
+  const p2 = nonAbortableSearch("new", 10);
+  const outcomes = await Promise.all([p1, p2]);
+  console.log("Q6 Monotonic requestId outcomes:", outcomes, "| display:", display);
+}
+
+runSections([
+  section1,
+  section2,
+  section3,
+  section4,
+  section5,
+  section6,
+  section7,
+  section9,
+]);

@@ -1,109 +1,312 @@
 /**
- * @Topic 1.25 Function Composition
- * @Summary Combining pure functions with compose() (right-to-left) and pipe()
- *   (left-to-right), handling unary/n-ary steps and async pipelines.
+ * ============================================================================
+ * 1.25 Function Composition — Complete Deep Explanation
+ * ============================================================================
+ *
+ * Function composition is how small, single-purpose pure functions snap together
+ * like Lego bricks to build complex data transformations without messy nesting
+ * or temporary mutation variables.
+ *
+ * We will break this topic into 6 core concepts:
+ *   1. Mathematical Roots: `(f o g)(x) = f(g(x))` & Avoiding Inside-Out Nesting
+ *   2. `compose()` (Right-to-Left) vs `pipe()` (Left-to-Right) Implementation
+ *   3. Multi-Argument Entry Points (`pipeMulti`) & Currying Into Unary Steps
+ *   4. Debugging Pipelines Cleanly With `trace` / `tap` (Without Breaking Flow)
+ *   5. Async Function Composition (`pipeAsync` Over Promises)
+ *   6. Edge Cases: Empty Pipelines (`fns.length === 0`) & Error Handling
+ *
+ * Followed by:
+ *   7. Putting Everything Together (Cohesive Example + Concept Table)
+ *   8. Connected Concepts — What to Study Next
+ *   9. Test Your Understanding (Quiz + Runnable Verification)
+ *
+ * Run this file in Node.js:
+ *   node 1.25-function-composition.js
  */
 
-console.log("=== 1.25 Function Composition ===");
+// ============================================================================
+// CONCEPT 1: What Is Function Composition?
+// ============================================================================
+// In mathematics and functional programming, composing `f` and `g` produces a
+// new function where the output of one becomes the input of the next:
+//
+//   `(f o g)(x) = f(g(x))`
+//
+// Data Flow Diagram:
+//   input ---> [ trim ] ---> [ toLower ] ---> [ slugify ] ---> output
+//
+// Why Manual Nesting Hurts Readability:
+//   `slugify(toLower(trim("  Hello World  ")))`
+//   You must read **inside-out** (right-to-left) to trace what executes first!
+//   Composition lets you store and reuse the entire pipeline as ONE function.
 
-// -----------------------------------------------------------------------------
-// Q1: What is function composition in JavaScript?
-// Answer:
-// - Combining two or more functions to produce a new function where the output
-//   of one function becomes the input of the next: `(f o g)(x) = f(g(x))`.
-// - Encourages small, pure, single-responsibility functions that are easy to
-//   test and reuse.
-// -----------------------------------------------------------------------------
-const trim = (str) => str.trim();
-const toLower = (str) => str.toLowerCase();
-const slugify = (str) => str.replace(/\s+/g, "-");
+console.log("=== CONCEPT 1: Manual Nesting vs Composable Building Blocks ===");
+{
+  const trim = (str) => str.trim();
+  const toLower = (str) => str.toLowerCase();
+  const slugify = (str) => str.replace(/\s+/g, "-");
 
-// Manual nesting is hard to read inside-out:
-const manualResult = slugify(toLower(trim("  Hello World JS  ")));
-console.log("Q1 manual:", manualResult); // "hello-world-js"
+  const manual = slugify(toLower(trim("  Hello World JS  ")));
+  console.log("Manual inside-out nesting:", manual); // "hello-world-js"
+}
 
-// -----------------------------------------------------------------------------
-// Q2: What is the difference between `compose` and `pipe`? Implement both.
-// Answer:
-// - `compose(f, g, h)(x)` executes RIGHT-to-LEFT: `f(g(h(x)))` (mathematical order).
-// - `pipe(h, g, f)(x)` executes LEFT-to-RIGHT: `f(g(h(x)))` (data-flow order).
-// - Implementation uses `Array.prototype.reduceRight` for `compose` and
-//   `Array.prototype.reduce` for `pipe`.
-// -----------------------------------------------------------------------------
-const compose =
-  (...fns) =>
-  (initialValue) =>
-    fns.reduceRight((acc, fn) => fn(acc), initialValue);
+// ============================================================================
+// CONCEPT 2: `compose()` (Right-to-Left) vs `pipe()` (Left-to-Right)
+// ============================================================================
+// Both combine an arbitrary number of unary functions, differing ONLY in order:
+//
+//   +---------------+---------------------+-------------------------------+
+//   | Utility       | Execution Order     | Equivalent Expression         |
+//   +---------------+---------------------+-------------------------------+
+//   | `compose(f,g)`| Right -> Left       | `f(g(x))` (math convention)   |
+//   | `pipe(f, g)`  | Left  -> Right      | `g(f(x))` (Unix `|` data flow)|
+//   +---------------+---------------------+-------------------------------+
+//
+// Under the Hood:
+//   - `pipe` uses `Array.prototype.reduce((acc, fn) => fn(acc), initialValue)`
+//   - `compose` uses `Array.prototype.reduceRight((acc, fn) => fn(acc), initialValue)`
+//
+// Notice: If `fns` is empty `pipe()(42)`, `reduce` immediately returns `42`
+// (identity function behavior!).
 
-const pipe =
-  (...fns) =>
-  (initialValue) =>
-    fns.reduce((acc, fn) => fn(acc), initialValue);
+console.log("\n=== CONCEPT 2: compose() vs pipe() ===");
+{
+  const compose =
+    (...fns) =>
+    (initialValue) =>
+      fns.reduceRight((acc, fn) => fn(acc), initialValue);
 
-const makeSlugCompose = compose(slugify, toLower, trim);
-const makeSlugPipe = pipe(trim, toLower, slugify);
+  const pipe =
+    (...fns) =>
+    (initialValue) =>
+      fns.reduce((acc, fn) => fn(acc), initialValue);
 
-console.log("Q2 compose:", makeSlugCompose("  Learn JS Core  "));
-console.log("Q2 pipe:", makeSlugPipe("  Learn JS Core  "));
+  const trim = (s) => s.trim();
+  const toLower = (s) => s.toLowerCase();
+  const slugify = (s) => s.replace(/\s+/g, "-");
 
-// -----------------------------------------------------------------------------
-// Q3: How can `pipe` / `compose` accept multiple arguments in the first call?
-// Answer:
-// - If the first function to run takes `(a, b)` instead of a single value `x`,
-//   standard `fns.reduce((acc, fn) => fn(acc), x)` only passes 1 argument.
-// - Fix: reduce the functions themselves into a combined function, or invoke
-//   the first function with `...args` and pass its result through the rest.
-// -----------------------------------------------------------------------------
-const pipeMulti =
-  (firstFn, ...restFns) =>
-  (...args) =>
-    restFns.reduce((acc, fn) => fn(acc), firstFn(...args));
+  const makeSlugCompose = compose(slugify, toLower, trim);
+  const makeSlugPipe = pipe(trim, toLower, slugify);
 
-const add = (a, b) => a + b;
-const square = (n) => n * n;
-const formatResult = (n) => `Result: ${n}`;
+  console.log("compose:", makeSlugCompose("  Learn JS Core  ")); // "learn-js-core"
+  console.log("pipe   :", makeSlugPipe("  Learn JS Core  ")); // "learn-js-core"
+  console.log("empty pipe(42):", pipe()(42)); // 42
+}
 
-const calc = pipeMulti(add, square, formatResult);
-console.log("Q3 pipeMulti(2, 3):", calc(2, 3)); // "Result: 25"
+// ============================================================================
+// CONCEPT 3: Handling Multi-Argument Steps (`pipeMulti` + Currying)
+// ============================================================================
+// Limitation of basic `pipe`:
+//   Every function in `pipe(f1, f2, f3)` receives ONLY ONE argument (the return
+//   value of the previous function)! That means:
+//     1. If the FIRST function takes multiple arguments `add(a, b)`, basic
+//        `pipe` only forwards `initialValue`.
+//     2. If a MIDDLE function needs extra config (`multiply(factor, val)`),
+//        you must **curry** it (`multiply(factor)(val)`).
+//
+// Solution:
+//   - Use `pipeMulti(firstFn, ...restFns)` to spread `(...args)` into `firstFn`.
+//   - Curry intermediate multi-arg helpers so each stage becomes unary!
 
-// -----------------------------------------------------------------------------
-// Q4: How do you debug a pipeline without breaking composition?
-// Answer:
-// - Use a `tap` / `trace` helper: a curried function that logs the intermediate
-//   value and returns it unchanged so the pipeline flow continues.
-// -----------------------------------------------------------------------------
-const trace = (label) => (value) => {
-  console.log(`Q4 [trace ${label}]:`, value);
-  return value;
-};
+console.log("\n=== CONCEPT 3: Multi-Arg Entry & Curried Middle Stages ===");
+{
+  const pipeMulti =
+    (firstFn, ...restFns) =>
+    (...args) =>
+      restFns.reduce((acc, fn) => fn(acc), firstFn(...args));
 
-const double = (n) => n * 2;
-const addTen = (n) => n + 10;
+  const add = (a, b) => a + b;
+  const multiplyBy = (factor) => (n) => n * factor; // Curried to unary!
+  const format = (n) => `Total: ${n}`;
 
-const debuggedPipe = pipe(
-  double,
-  trace("after double"),
-  addTen,
-  trace("after addTen")
-);
-console.log("Q4 final:", debuggedPipe(5)); // 20
+  const calc = pipeMulti(add, multiplyBy(10), format);
+  console.log("pipeMulti(2, 3):", calc(2, 3)); // "Total: 50"
+}
 
-// -----------------------------------------------------------------------------
-// Q5: How do you build an async `pipeAsync` for Promise-returning functions?
-// Answer:
-// - Start the reduction with `Promise.resolve(initialValue)` and chain `.then(fn)`
-//   (or `async/await` inside `reduce`). Both sync and async functions work
-//   seamlessly in `pipeAsync`.
-// -----------------------------------------------------------------------------
-const pipeAsync =
-  (...fns) =>
-  (initialValue) =>
-    fns.reduce((chain, fn) => chain.then(fn), Promise.resolve(initialValue));
+// ============================================================================
+// CONCEPT 4: Debugging Pipelines With `trace` / `tap`
+// ============================================================================
+// When you have a 6-step `pipe(...)` and the final output looks wrong, how do
+// you inspect intermediate values without breaking the pipeline into temp vars?
+//
+// Pattern — `trace(label)` (also known as `tap`):
+//   A curried side-effect wrapper that logs (or inspects) the value AND returns
+//   the exact same value untouched so the next stage keeps flowing!
 
-const fetchUserMock = async (id) => ({ id, name: "  Rishu  ", role: "dev" });
-const normalizeName = (u) => ({ ...u, name: u.name.trim().toUpperCase() });
-const attachTag = async (u) => `${u.name} (${u.role})`;
+console.log("\n=== CONCEPT 4: Debugging With `trace` ===");
+{
+  const pipe =
+    (...fns) =>
+    (x) =>
+      fns.reduce((acc, fn) => fn(acc), x);
 
-pipeAsync(fetchUserMock, normalizeName, attachTag)(42).then((res) => {
-  console.log("Q5 pipeAsync:", res); // "RISHU (dev)"
-});
+  const trace = (label) => (value) => {
+    console.log(`  [trace:${label}] ->`, value);
+    return value;
+  };
+
+  const double = (n) => n * 2;
+  const addTen = (n) => n + 10;
+
+  const debuggedPipe = pipe(
+    double,
+    trace("after double"),
+    addTen,
+    trace("after addTen")
+  );
+  console.log("Final result:", debuggedPipe(5)); // 20
+}
+
+// ============================================================================
+// CONCEPT 5: Async Function Composition (`pipeAsync`)
+// ============================================================================
+// What if pipeline stages return **Promises** (e.g., `fetchUser`, `enrichProfile`,
+// `saveAuditLog`)?
+//   Standard `fns.reduce((acc, fn) => fn(acc), val)` breaks because `acc` is a
+//   Promise object, not the resolved value!
+//
+// Solution — `pipeAsync`:
+//   Start the reduction with `Promise.resolve(initialValue)` and chain
+//   `chain.then(fn)`! Because `.then(fn)` automatically awaits Promises AND
+//   passes synchronous return values cleanly, **sync and async functions mix
+//   seamlessly** inside `pipeAsync`!
+
+console.log("\n=== CONCEPT 5: Async Composition (`pipeAsync`) ===");
+{
+  const pipeAsync =
+    (...fns) =>
+    (initialValue) =>
+      fns.reduce((chain, fn) => chain.then(fn), Promise.resolve(initialValue));
+
+  const fetchUserMock = async (id) => ({ id, name: "  Rishu  ", role: "dev" });
+  const normalizeName = (u) => ({ ...u, name: u.name.trim().toUpperCase() }); // Sync!
+  const attachTag = async (u) => `${u.name} (${u.role})`; // Async!
+
+  // Note: Microtask resolves right after synchronous sections finish
+  pipeAsync(fetchUserMock, normalizeName, attachTag)(42).then((res) => {
+    console.log("[Async Demo] pipeAsync(42) resolved ->", res); // "RISHU (dev)"
+  });
+}
+
+// ============================================================================
+// CONCEPT 6: Validation, Error Boundaries & Native `pipe` Alternatives
+// ============================================================================
+// Guarding Composition Helpers:
+//   - Validate `fns.every(fn => typeof fn === "function")` at setup time so a
+//     mistaken non-function throws immediately when building the pipeline rather
+//     than mid-execution!
+//   - Note on TC39 Pipeline Operator (`|>`): JavaScript has an ongoing TC39
+//     proposal for a native pipeline operator (`x |> trim |> toLower`), which
+//     is not yet standardized in ECMAScript — so `pipe()`/`compose()` remain
+//     the standard production pattern.
+
+console.log("\n=== CONCEPT 6: Safe Validated `pipeSafe` ===");
+{
+  function pipeSafe(...fns) {
+    if (!fns.every((fn) => typeof fn === "function")) {
+      throw new TypeError("All pipeline stages must be functions");
+    }
+    return (initialValue) => fns.reduce((acc, fn) => fn(acc), initialValue);
+  }
+
+  try {
+    pipeSafe((x) => x + 1, "not-a-function");
+  } catch (err) {
+    console.log("Early validation error:", err.name, "-", err.message);
+  }
+}
+
+// ============================================================================
+// SECTION 7: Putting Everything Together
+// ============================================================================
+// Let's build a Text Analytics & Sanitizing Pipeline using `pipe`, curried
+// helpers, and pure array transformations to convert raw user input into
+// clean searchable tags.
+//
+// Concept Summary Table:
+//   +------------------+----------------------------------------------------+
+//   | Tool             | Purpose                                            |
+//   +------------------+----------------------------------------------------+
+//   | `compose(f, g)`  | Right-to-left `f(g(x))`                            |
+//   | `pipe(f, g)`     | Left-to-right `g(f(x))`                            |
+//   | `pipeMulti`      | Allows N args for the first pipeline stage         |
+//   | `trace(label)`   | Logs intermediate pipeline values non-destructively|
+//   | `pipeAsync`      | Chains sync + Promise-returning stages cleanly     |
+//   +------------------+----------------------------------------------------+
+
+console.log("\n=== SECTION 7: Putting Everything Together ===");
+{
+  const pipe =
+    (...fns) =>
+    (x) =>
+      fns.reduce((acc, fn) => fn(acc), x);
+
+  const splitBy = (sep) => (str) => str.split(sep);
+  const mapEach = (fn) => (arr) => arr.map(fn);
+  const filterEach = (pred) => (arr) => arr.filter(pred);
+  const unique = (arr) => [...new Set(arr)];
+  const sortAlpha = (arr) => [...arr].sort();
+
+  const extractCleanTags = pipe(
+    (raw) => raw.toLowerCase(),
+    splitBy(","),
+    mapEach((s) => s.trim()),
+    filterEach(Boolean),
+    unique,
+    sortAlpha
+  );
+
+  const messyTags = "  React, node, JS, react, , TypeScript, js ";
+  console.log("Cleaned tags:", extractCleanTags(messyTags)); // ['js', 'node', 'react', 'typescript']
+}
+
+// ============================================================================
+// SECTION 8: Connected Concepts — What to Study Next
+// ============================================================================
+//   1. Currying                      -> See 1.24-currying.js
+//   2. Pure vs Impure Functions      -> See 1.17-pure-vs-impure-functions.js
+//   3. Higher-Order Functions        -> See 1.15-higher-order-functions.js
+//   4. Array map / filter / reduce   -> See 1.33-map-filter-reduce-find.js
+//   5. Rest & Spread Operators       -> See 1.26-rest-and-spread-operators.js
+
+// ============================================================================
+// SECTION 9: Test Your Understanding (Predict Output Before Running!)
+// ============================================================================
+// Q1: Given `inc = x => x + 1` and `dbl = x => x * 2`, what do `compose(dbl, inc)(3)`
+//     and `pipe(dbl, inc)(3)` return respectively?
+//     -> `compose(dbl, inc)(3)` = `dbl(inc(3))` = `8`;
+//        `pipe(dbl, inc)(3)`    = `inc(dbl(3))` = `7`.
+//
+// Q2: Which Array method implements `pipe` vs `compose`?
+//     -> `reduce` implements `pipe`; `reduceRight` implements `compose`.
+//
+// Q3: What does `pipe()(99)` return?
+//     -> `99` (`reduce` returns `initialValue` when array is empty).
+//
+// Q4: Why must a `trace(label)` helper return `value` unchanged?
+//     -> Because the return value of each stage becomes the input to the next stage!
+//
+// Q5: How does `pipeAsync` support both synchronous and `async` functions?
+//     -> `Promise.resolve(init)` starts a Promise chain; `.then(fn)` automatically
+//        wraps synchronous return values and unwraps returned Promises.
+//
+// Q6 (Coding): Write `composeRight = pipe` and build a pipeline that takes a
+//     price, adds 18% tax, rounds to 2 decimals, and formats as `"Rs. <val>"`.
+
+console.log("\n=== SECTION 9: Quiz Verification ===");
+{
+  const compose = (...fns) => (x) => fns.reduceRight((a, f) => f(a), x);
+  const pipe = (...fns) => (x) => fns.reduce((a, f) => f(a), x);
+
+  const inc = (x) => x + 1;
+  const dbl = (x) => x * 2;
+  console.log("Q1 compose(dbl, inc)(3):", compose(dbl, inc)(3)); // 8
+  console.log("Q1 pipe(dbl, inc)(3)   :", pipe(dbl, inc)(3)); // 7
+
+  const addTax = (pct) => (n) => n * (1 + pct / 100);
+  const round2 = (n) => n.toFixed(2);
+  const formatRs = (s) => `Rs. ${s}`;
+
+  const formatFinalPrice = pipe(addTax(18), round2, formatRs);
+  console.log("Q6 formatFinalPrice(250):", formatFinalPrice(250)); // "Rs. 295.00"
+}

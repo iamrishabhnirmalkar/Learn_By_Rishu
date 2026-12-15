@@ -1,24 +1,46 @@
 /**
- * @Topic 2.8 Fetch API and Axios
- * @Summary Compares Fetch API vs Axios, highlights Fetch gotchas (4xx/5xx not
- * rejecting, single-use body stream), and implements an Axios-style HTTP client
- * with interceptors, timeouts, and single-flight 401 token refresh using mocks.
+ * ============================================================================
+ * 2.8 Fetch API and Axios — Complete Deep Explanation
+ * ============================================================================
+ *
+ * Let's understand HTTP clients in modern JavaScript by examining `fetch()`'s
+ * low-level Web Platform design vs Axios's ergonomic application-layer features,
+ * and building an Axios-like client over a local mock `fetch` transport.
+ *
+ * (All examples use a local `createMockFetch` transport — zero live network calls.)
+ *
+ * We will break this topic into 7 core concepts:
+ *   1. `fetch()` vs Axios — Design Philosophy & Feature Comparison Matrix
+ *   2. How `fetch()` Treats HTTP `4xx`/`5xx` (Why `!res.ok` Does NOT Reject!)
+ *   3. Response Body `ReadableStream`, Single-Use Consumption & `res.clone()`
+ *   4. Serialization, Headers, Timeouts (`AbortController` / `AbortSignal.timeout`)
+ *   5. Building an Axios-Style Wrapper Over `fetch` (BaseURL & Error Normalization)
+ *   6. Request & Response Interceptors (Middleware Chain & Error Recovery)
+ *   7. Single-Flight 401 Token Refresh Pattern (Preventing Duplicate Refresh Calls)
+ *
+ * Followed by:
+ *   8. Putting Everything Together
+ *   9. Connected Concepts — What to Study Next
+ *  10. Test Your Understanding (Quiz + Runnable Verification)
+ *
+ * Run this file in Node.js:
+ *   node 2.08-fetch-api-and-axios.js
  */
 
-async function runDemos(demos) {
-  for (const demo of demos) {
-    await demo();
+async function runSections(sections) {
+  for (const section of sections) {
+    await section();
   }
 }
 
-// Local mock transport mimicking browser `fetch(url, options)` without real network I/O
+// Local mock transport mimicking browser/Node `fetch(url, options)` without real network I/O
 function createMockFetch(handler) {
   return async function mockFetch(url, options = {}) {
     await new Promise((r) => setTimeout(r, options.delayMs ?? 10));
     if (options.signal?.aborted) {
-      throw new DOMException("The operation was aborted.", "AbortError");
+      throw options.signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
     }
-    const { status = 200, body = {} } = await handler(url, options);
+    const { status = 200, body = {}, headers = {} } = await handler(url, options);
 
     const makeResponse = () => {
       let bodyConsumed = false;
@@ -26,10 +48,16 @@ function createMockFetch(handler) {
         ok: status >= 200 && status < 300,
         status,
         statusText: status >= 200 && status < 300 ? "OK" : "Error",
+        headers,
         async json() {
           if (bodyConsumed) throw new TypeError("Body already used");
           bodyConsumed = true;
           return structuredClone(body);
+        },
+        async text() {
+          if (bodyConsumed) throw new TypeError("Body already used");
+          bodyConsumed = true;
+          return typeof body === "string" ? body : JSON.stringify(body);
         },
         clone() {
           if (bodyConsumed) throw new TypeError("Response body is already used");
@@ -43,37 +71,44 @@ function createMockFetch(handler) {
 }
 
 // ============================================================================
-// Q1 (Conceptual): Key differences between Fetch API and Axios
+// CONCEPT 1: `fetch()` vs Axios — Design Philosophy & Feature Matrix
 // ============================================================================
-/*
- * Answer:
- * 1. Error handling: `fetch()` only rejects on network failure or abort; HTTP
- *    404/500 still RESOLVE with `res.ok === false`. Axios rejects on non-2xx.
- * 2. JSON handling: `fetch()` requires manual `JSON.stringify(body)` + `await res.json()`.
- *    Axios auto-serializes request data and auto-parses JSON responses.
- * 3. Interceptors: Axios has built-in request/response interceptors; `fetch` needs
- *    a wrapper function.
- * 4. Timeouts & Cancellation: `fetch` uses `AbortController` / `AbortSignal.timeout()`;
- *    Axios supports both `timeout: ms` and `signal`.
- * 5. Upload/Download progress & XSRF defaults: Axios provides `onUploadProgress`
- *    and XSRF cookie header helpers out of the box.
- */
+// `fetch` is a low-level Web Standard primitive (built into browsers and Node 18+).
+// Axios is a higher-level HTTP client library built for application ergonomics.
+//
+//   +------------------------+---------------------------+---------------------------+
+//   | Feature                | Native Fetch API          | Axios                     |
+//   +------------------------+---------------------------+---------------------------+
+//   | Built-in / Bundle size | Native (0 KB)             | Third-party dependency    |
+//   | HTTP 404 / 500         | RESOLVES (`res.ok=false`) | REJECTS automatically     |
+//   | JSON request/response  | Manual stringify & .json()| Automatic                 |
+//   | Interceptors           | DIY wrapper needed        | Built-in req/res hooks    |
+//   | Timeout                | AbortController / signal  | `timeout: ms` option      |
+//   | Upload progress        | Limited / stream-based    | `onUploadProgress` built-in|
+//   | BaseURL / instances    | DIY wrapper needed        | `axios.create({ baseURL })`|
+//   +------------------------+---------------------------+---------------------------+
 
-function demoQ1() {
-  console.log("--- Q1: Fetch vs Axios conceptual differences summarized in comments ---");
+async function section1() {
+  console.log("=== CONCEPT 1: Native fetch() Availability Check ===");
+  console.log("Global fetch available in this Node runtime?", typeof fetch === "function");
 }
 
 // ============================================================================
-// Q2 (Tricky Gotcha): Why does `fetch()` NOT throw on HTTP 404 or 500?
+// CONCEPT 2: Why `fetch()` Does NOT Reject on HTTP 404 or 500
 // ============================================================================
-/*
- * Answer:
- * - Receiving a 404/500 means the HTTP transaction succeeded (server replied).
- * - Always check `if (!response.ok) throw new Error(...)` before parsing JSON!
- */
+// Why does `await fetch("/missing")` resolve cleanly when the server returns 404?
+//   Because the *network transport* SUCCEEDED — the server received your request
+//   and sent back a valid HTTP response!
+//   `fetch()` ONLY rejects on:
+//     - Network failure (DNS error, offline, connection refused, CORS block)
+//     - Request aborted via `AbortSignal`
+//
+// Rule: ALWAYS check `if (!res.ok)` (which checks `200 <= status < 300`)!
+// Also guard empty responses (like `204 No Content`) before calling `res.json()`.
 
-async function demoQ2() {
-  console.log("\n--- Q2: Fetch 404/500 does not reject automatically ---");
+async function section2() {
+  console.log("\n=== CONCEPT 2: Checking !res.ok on 404/500 Responses ===");
+
   const mockFetch = createMockFetch(async () => ({
     status: 404,
     body: { message: "User not found" },
@@ -82,8 +117,8 @@ async function demoQ2() {
   async function safeFetchJson(url) {
     const res = await mockFetch(url);
     if (!res.ok) {
-      const errData = await res.json();
-      throw new Error(`HTTP ${res.status}: ${errData.message}`);
+      const errBody = await res.json();
+      throw new Error(`HTTP ${res.status}: ${errBody.message}`);
     }
     return res.json();
   }
@@ -91,52 +126,85 @@ async function demoQ2() {
   try {
     await safeFetchJson("/api/users/999");
   } catch (err) {
-    console.log("Caught explicit !res.ok error:", err.message);
+    console.log("  Caught explicit !res.ok error:", err.message);
   }
 }
 
 // ============================================================================
-// Q3 (Tricky Gotcha): "Body already used" when reading `res.json()` twice
+// CONCEPT 3: Response Body Streams, Single-Use Consumption & `res.clone()`
 // ============================================================================
-/*
- * Question: Why does calling `await res.json()` twice fail, and how do you read
- * a response in both a logger/cache and your caller?
- *
- * Answer:
- * - A `Response` body is a one-time ReadableStream. Once consumed, reading it
- *   again throws `TypeError: Body already used`.
- * - Fix: Call `res.clone()` BEFORE reading the body!
- */
+// Why does calling `await res.json()` twice throw `TypeError: Body already used`?
+//   Internally, `res.body` is a `ReadableStream`. Reading it via `.json()`,
+//   `.text()`, or `.arrayBuffer()` consumes and locks that stream so large
+//   responses don't have to stay buffered in memory twice!
+//
+// How to inspect a response in a logger/cache AND still return it to callers:
+//   Call `const copy = res.clone()` BEFORE reading the body!
 
-async function demoQ3() {
-  console.log("\n--- Q3: Response stream single-use & res.clone() ---");
+async function section3() {
+  console.log("\n=== CONCEPT 3: Single-Use Body Stream & res.clone() ===");
+
   const mockFetch = createMockFetch(async () => ({
     status: 200,
-    body: { ok: true },
+    body: { service: "orders", healthy: true },
   }));
 
-  const res = await mockFetch("/api/ping");
+  const res = await mockFetch("/health");
   const cloned = res.clone();
 
-  console.log("Original read:", await res.json());
+  console.log("  1st read (original):", await res.json());
   try {
     await res.json();
   } catch (err) {
-    console.log("2nd read on same Response throws:", err.message);
+    console.log("  2nd read on same Response threw:", err.message);
   }
-  console.log("Cloned read succeeds:", await cloned.json());
+  console.log("  Read from res.clone():", await cloned.json());
 }
 
 // ============================================================================
-// Q4 & Q5 (Coding): Build an Axios-like client over `fetch` with interceptors & timeout
+// CONCEPT 4: Request Serialization, Headers & Timeouts
 // ============================================================================
-/*
- * Question: Wrap `fetch` to provide:
- * - `baseURL` & automatic JSON serialization/parsing
- * - Reject on `!res.ok`
- * - Timeout via `AbortController`
- * - `interceptors.request` and `interceptors.response`
- */
+// Common `fetch` mistakes:
+//   1. Passing a JS object directly as `body: { a: 1 }` -> turns into `"[object Object]"`!
+//      You MUST pass `body: JSON.stringify(data)` + `"Content-Type": "application/json"`.
+//   2. Forgetting a timeout -> `fetch` can hang indefinitely if a server stalls.
+//      Pair `AbortController` + `setTimeout(() => controller.abort(), ms)` (or
+//      `AbortSignal.timeout(ms)`), and ALWAYS `clearTimeout` in `finally`!
+
+async function section4() {
+  console.log("\n=== CONCEPT 4: Manual JSON Serialization & Abort Timeout ===");
+
+  const mockFetch = createMockFetch(async (url, opts) => ({
+    status: 200,
+    body: { url, parsedBody: JSON.parse(opts.body), ct: opts.headers["Content-Type"] },
+  }));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("Request timeout")), 100);
+  try {
+    const res = await mockFetch("/api/echo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hello: "world" }),
+      signal: controller.signal,
+    });
+    console.log("  Echoed:", await res.json());
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ============================================================================
+// CONCEPT 5 & 6: Building an Axios-Style Wrapper + Interceptors Over `fetch`
+// ============================================================================
+// Let's combine Concept 5 (Axios-like wrapper: `baseURL`, auto-JSON, `!res.ok`
+// throw, timeout) and Concept 6 (Request & Response Interceptors pipeline):
+//
+//   Request Flow:
+//     config -> [reqInterceptor1] -> [reqInterceptor2] -> fetchImpl(...)
+//   Response Flow:
+//     res -> [resFulfilled1] -> [resFulfilled2] -> caller
+//     err -> [resRejected1 (can recover OR rethrow)] -> caller
 
 function createHttpClient(fetchImpl, { baseURL = "", timeout = 2000 } = {}) {
   const requestInterceptors = [];
@@ -149,7 +217,10 @@ function createHttpClient(fetchImpl, { baseURL = "", timeout = 2000 } = {}) {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), reqConfig.timeout ?? timeout);
+    const timer = setTimeout(
+      () => controller.abort(new DOMException("Timeout exceeded", "AbortError")),
+      reqConfig.timeout ?? timeout
+    );
 
     try {
       const fetchOpts = {
@@ -163,7 +234,7 @@ function createHttpClient(fetchImpl, { baseURL = "", timeout = 2000 } = {}) {
       }
 
       const res = await fetchImpl(`${baseURL}${reqConfig.url}`, fetchOpts);
-      const data = await res.json();
+      const data = res.status === 204 ? null : await res.json();
 
       if (!res.ok) {
         const err = new Error(`Request failed with status ${res.status}`);
@@ -201,16 +272,23 @@ function createHttpClient(fetchImpl, { baseURL = "", timeout = 2000 } = {}) {
     post: (url, data, opts) => request({ ...opts, method: "POST", url, data }),
     interceptors: {
       request: { use: (fn) => requestInterceptors.push(fn) },
-      response: { use: (onFulfilled, onRejected) => responseInterceptors.push({ onFulfilled, onRejected }) },
+      response: {
+        use: (onFulfilled, onRejected) =>
+          responseInterceptors.push({ onFulfilled, onRejected }),
+      },
     },
   };
 }
 
-async function demoQ4AndQ5() {
-  console.log("\n--- Q4 & Q5: Axios-like wrapper with interceptors & timeout ---");
+async function section5And6() {
+  console.log("\n=== CONCEPT 5 & 6: Axios-Style Wrapper & Interceptors ===");
+
   const mockFetch = createMockFetch(async (url, opts) => {
     if (url.endsWith("/slow")) return { status: 200, body: { slow: true } };
-    return { status: 201, body: { created: JSON.parse(opts.body), authHeader: opts.headers.Authorization } };
+    return {
+      status: 201,
+      body: { created: JSON.parse(opts.body), authHeader: opts.headers.Authorization },
+    };
   });
 
   const api = createHttpClient(mockFetch, { baseURL: "https://api.local", timeout: 40 });
@@ -218,30 +296,39 @@ async function demoQ4AndQ5() {
     cfg.headers.Authorization = "Bearer token-123";
     return cfg;
   });
+  api.interceptors.response.use((res) => {
+    res.data.interceptedAt = "response-middleware";
+    return res;
+  });
 
-  const res = await api.post("/items", { name: "Book" });
-  console.log("POST response:", res.status, res.data);
+  const res = await api.post("/items", { name: "Mechanical Keyboard" });
+  console.log("  POST status:", res.status, "| data:", res.data);
 
   try {
     await api.get("/slow", { delayMs: 80, timeout: 15 });
   } catch (err) {
-    console.log("Timeout aborted:", err.name);
+    console.log("  Timeout aborted cleanly:", err.name, "-", err.message);
   }
 }
 
 // ============================================================================
-// Q6 (Coding): Single-flight 401 Token Refresh Interceptor
+// CONCEPT 7: Single-Flight 401 Token Refresh Pattern
 // ============================================================================
-/*
- * Question: When 3 parallel API calls fail with 401 simultaneously, how do you
- * ensure `/refresh-token` is called ONLY ONCE and all 3 requests retry cleanly?
- *
- * Answer: Store the in-flight `refreshPromise` in a shared variable so concurrent
- * 401s await the SAME promise, then clear it when settled.
- */
+// Classic Frontend/BFF Interview Question:
+//   "When a dashboard fires 3 parallel requests (`/me`, `/orders`, `/settings`)
+//    and the access token just expired, all 3 fail with HTTP 401 simultaneously!
+//    If each interceptor calls `/auth/refresh`, you fire 3 refresh calls (and
+//    often invalidate your own refresh token rotation!). How do you fix this?"
+//
+// Solution (Single-Flight Lock via Shared Promise):
+//   Store the in-flight `refreshPromise` in a shared closure variable:
+//     - Request 1 sees `refreshPromise === null` -> starts `/auth/refresh` and stores it.
+//     - Requests 2 & 3 see `refreshPromise !== null` -> `await refreshPromise`!
+//     - All 3 retry their original request ONCE using `_retried = true` guard!
+//     - `.finally(() => { refreshPromise = null; })` clears it after completion.
 
-async function demoQ6() {
-  console.log("\n--- Q6: Single-flight 401 token refresh ---");
+async function section7() {
+  console.log("\n=== CONCEPT 7: Single-Flight 401 Token Refresh ===");
   let accessToken = "expired";
   let refreshCalls = 0;
 
@@ -283,8 +370,84 @@ async function demoQ6() {
     api.get("/orders"),
     api.get("/settings"),
   ]);
-  console.log("All 3 retried:", responses.map((r) => r.data.resource));
-  console.log("Total /auth/refresh calls made:", refreshCalls);
+
+  console.log("  All 3 retried:", responses.map((r) => r.data.resource));
+  console.log("  Total /auth/refresh calls made (must be 1):", refreshCalls);
 }
 
-runDemos([demoQ1, demoQ2, demoQ3, demoQ4AndQ5, demoQ6]);
+// ============================================================================
+// SECTION 8: Putting Everything Together
+// ============================================================================
+// End-to-end client pipeline:
+//   - Auth header injection via request interceptor
+//   - Response normalization (`!res.ok` throws structured error)
+//   - Automatic single-flight 401 refresh + retry
+//   - Hard timeout guard so stuck endpoints fail predictably
+
+async function section8() {
+  console.log("\n=== SECTION 8: Putting Everything Together ===");
+  const mockFetch = createMockFetch(async (url) => {
+    if (url.endsWith("/404")) return { status: 404, body: { error: "Missing" } };
+    return { status: 200, body: { ok: true, url } };
+  });
+
+  const client = createHttpClient(mockFetch, { baseURL: "https://svc.local", timeout: 50 });
+  const ok = await client.get("/status");
+  console.log("  GET /status:", ok.status, ok.data);
+
+  try {
+    await client.get("/404");
+  } catch (err) {
+    console.log("  Normalized HTTP error:", err.status, err.data);
+  }
+}
+
+// ============================================================================
+// SECTION 9: Connected Concepts — What to Study Next
+// ============================================================================
+//   1. Sequential vs Parallel API Calls       (See 2.07)
+//   2. AbortController & Race Conditions      (See 2.09)
+//   3. Async/Await & Retry Backoff            (See 2.06)
+//   4. Async Streams & Generators             (See 2.10)
+
+// ============================================================================
+// SECTION 10: Test Your Understanding (Predict Output Before Running!)
+// ============================================================================
+// Q1: When does `fetch()` actually reject?
+//     -> Only on network/transport errors or aborts — NOT on HTTP 404 or 500!
+//
+// Q2: Why does calling `await res.json()` twice throw `Body already used`?
+//     -> Response body is a one-time ReadableStream; use `res.clone()` beforehand.
+//
+// Q3: In Axios/our wrapper, why put `err.config._retried = true` in a 401 handler?
+//     -> Prevents infinite retry loops if the refreshed token STILL gets 401.
+//
+// Q4: What happens if you forget `JSON.stringify(obj)` in `fetch`'s `body`?
+//     -> JS coerces `obj` via `.toString()` into `"[object Object]"`.
+//
+// Q5: Why store `refreshPromise` outside the interceptor callback and clear it
+//     in `.finally()`?
+//     -> So concurrent 401s share ONE in-flight refresh request, and future
+//        expirations after it settles can trigger a fresh refresh.
+//
+// Q6 (Coding): Verify our `createHttpClient` supports `204 No Content` without
+//     failing on `res.json()`.
+
+async function section10() {
+  console.log("\n=== SECTION 10: Quiz Verification ===");
+  const mockFetch = createMockFetch(async () => ({ status: 204, body: null }));
+  const client = createHttpClient(mockFetch);
+  const res = await client.request({ method: "DELETE", url: "/items/1" });
+  console.log("Q6 Verified 204 No Content handling:", res.status, res.data);
+}
+
+runSections([
+  section1,
+  section2,
+  section3,
+  section4,
+  section5And6,
+  section7,
+  section8,
+  section10,
+]);

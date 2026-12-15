@@ -1,13 +1,32 @@
 /**
- * @Topic 2.5 Promise Methods
- * @Summary Compares Promise.all, Promise.allSettled, Promise.race, Promise.any,
- * Promise.resolve/reject, empty-iterable edge cases, custom polyfills, and a
- * clean timeout wrapper.
+ * ============================================================================
+ * 2.5 Promise Combinators & Static Methods — Complete Deep Explanation
+ * ============================================================================
+ *
+ * Let's understand JavaScript's Promise combinators (`all`, `allSettled`,
+ * `race`, `any`) and static helpers (`resolve`, `reject`) from the inside out,
+ * including subtle edge cases and how to build each polyfill from scratch.
+ *
+ * We will break this topic into 6 core concepts:
+ *   1. `Promise.resolve` & `Promise.reject` (Identity Preservation vs Wrapping)
+ *   2. `Promise.all` — Fail-Fast Aggregation & Input-Order Guarantee
+ *   3. `Promise.allSettled` — Resilient Outcome Collection (Never Rejects)
+ *   4. `Promise.race` — First-to-Settle Wins (Timeouts & Timer Cleanup)
+ *   5. `Promise.any` — First-to-Fulfill Wins & `AggregateError`
+ *   6. Empty-Iterable Edge Cases (`[]`) & Polyfills From Scratch
+ *
+ * Followed by:
+ *   7. Putting Everything Together
+ *   8. Connected Concepts — What to Study Next
+ *   9. Test Your Understanding (Quiz + Runnable Verification)
+ *
+ * Run this file in Node.js:
+ *   node 2.05-promise-methods.js
  */
 
-async function runDemos(demos) {
-  for (const demo of demos) {
-    await demo();
+async function runSections(sections) {
+  for (const section of sections) {
+    await section();
   }
 }
 
@@ -17,89 +36,203 @@ const delayReject = (msg, ms) =>
   new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms));
 
 // ============================================================================
-// Q1 (Conceptual): Compare Promise.all, allSettled, race, and any
+// CONCEPT 1: `Promise.resolve` & `Promise.reject` (Identity Preservation)
 // ============================================================================
-/*
- * Answer:
- * - `Promise.all(iter)`: Resolves with array of values (in input order) when
- *   ALL fulfill; REJECTS immediately on the FIRST rejection (fail-fast).
- * - `Promise.allSettled(iter)`: Waits for ALL to settle; ALWAYS fulfills with
- *   `{ status: "fulfilled", value } | { status: "rejected", reason }`.
- * - `Promise.race(iter)`: Settles with the FIRST promise to settle (fulfilled OR
- *   rejected).
- * - `Promise.any(iter)`: Fulfills with the FIRST promise to FULFILL (ignores
- *   earlier rejections). Rejects with `AggregateError` only if ALL reject.
- */
+// What does `Promise.resolve(x)` do?
+//   - If `x` is a primitive/plain object -> returns a fulfilled Promise with `x`.
+//   - If `x` is a thenable `{ then }`  -> assimilates it into a new Promise.
+//   - If `x` is ALREADY a native Promise -> returns `x` ITSELF (same reference)!
+//
+// Subtle difference vs `new Promise((r) => r(x))`:
+//   `new Promise(...)` ALWAYS allocates a brand-new Promise wrapper object, so
+//   `new Promise((r) => r(p)) === p` is `false`, while `Promise.resolve(p) === p`
+//   is `true`!
+//
+// Meanwhile, `Promise.reject(reason)` ALWAYS creates a rejected Promise wrapped
+// around `reason` directly (even if `reason` is itself a Promise — it does NOT
+// unwrap `reason`!).
 
-async function demoQ1() {
-  console.log("--- Q1: Comparison of 4 Promise combinators ---");
-  const fastOk = delayResolve("fast-ok", 10);
-  const slowOk = delayResolve("slow-ok", 30);
-  const midErr = delayReject("mid-err", 20);
+async function section1() {
+  console.log("=== CONCEPT 1: Promise.resolve Identity vs Wrapper ===");
+  const original = delayResolve("hello", 5);
 
-  await Promise.all([fastOk, midErr, slowOk]).catch((e) =>
-    console.log("Promise.all failed fast with:", e.message)
-  );
-
-  const settled = await Promise.allSettled([
-    delayResolve("A", 10),
-    delayReject("B-err", 15),
-  ]);
   console.log(
-    "Promise.allSettled:",
-    settled.map((s) => s.status)
+    "Promise.resolve(original) === original:",
+    Promise.resolve(original) === original
   );
-
-  const raced = await Promise.race([delayResolve("win", 10), delayReject("lose", 25)]);
-  console.log("Promise.race:", raced);
-
-  const anyWinner = await Promise.any([delayReject("err1", 5), delayResolve("first-ok", 20)]);
-  console.log("Promise.any:", anyWinner);
+  console.log(
+    "new Promise((r) => r(original)) === original:",
+    new Promise((r) => r(original)) === original
+  );
+  console.log("Awaited value:", await original);
 }
 
 // ============================================================================
-// Q2 (Tricky Edge Case Puzzle): Passing an empty array `[]` to each combinator
+// CONCEPT 2: `Promise.all(iterable)` — Fail-Fast & Input Order
 // ============================================================================
-/*
- * Question: What do `Promise.all([])`, `Promise.allSettled([])`,
- * `Promise.any([])`, and `Promise.race([])` return?
- *
- * Answer:
- * - `Promise.all([])` -> resolves immediately with `[]`.
- * - `Promise.allSettled([])` -> resolves immediately with `[]`.
- * - `Promise.any([])` -> rejects immediately with `AggregateError([], "All promises were rejected")`.
- * - `Promise.race([])` -> stays PENDING FOREVER (no first promise ever settles!).
- */
+// Behavior:
+//   - Runs all input promises concurrently.
+//   - Fulfills with an array of values in the EXACT INPUT ORDER (even if the
+//     last item finishes first and the first item finishes last!).
+//   - FAIL-FAST: Rejects IMMEDIATELY as soon as ANY single promise rejects.
+//
+// Crucial Caveat:
+//   "Fail-fast" only rejects the outer `Promise.all` promise early — it does
+//   NOT automatically cancel the other still-running promises or HTTP requests!
+//   (For real cancellation, pair with `AbortController` — see 2.09).
 
-async function demoQ2() {
-  console.log("\n--- Q2: Empty iterable [] edge cases ---");
-  console.log("all([]):", await Promise.all([]));
-  console.log("allSettled([]):", await Promise.allSettled([]));
+async function section2() {
+  console.log("\n=== CONCEPT 2: Promise.all Order & Fail-Fast ===");
+
+  const ordered = await Promise.all([
+    delayResolve("slow-index-0", 30),
+    "sync-index-1",
+    delayResolve("fast-index-2", 5),
+  ]);
+  console.log("Preserves input order:", ordered);
 
   try {
-    await Promise.any([]);
+    await Promise.all([
+      delayResolve("ok", 40),
+      delayReject("boom-at-15ms", 15),
+    ]);
   } catch (err) {
-    console.log("any([]):", err.name, "| errors length:", err.errors.length);
+    console.log("Rejected immediately on first error:", err.message);
   }
-
-  let raceSettled = false;
-  Promise.race([]).then(() => {
-    raceSettled = true;
-  });
-  await delayResolve(null, 15);
-  console.log("race([]) settled after 15ms?", raceSettled);
 }
 
 // ============================================================================
-// Q3 (Coding): Polyfill `promiseAll(iterable)` from scratch
+// CONCEPT 3: `Promise.allSettled(iterable)` — Never Rejects
 // ============================================================================
-/*
- * Key interview checks:
- * 1. Handle empty iterables (`[]` -> resolve `[]`).
- * 2. Wrap non-promise items with `Promise.resolve(item)`.
- * 3. Preserve INPUT index order (do NOT `.push()` in completion order!).
- * 4. Fail fast on the first rejection.
- */
+// Behavior:
+//   - Waits for EVERY input promise to settle (either fulfilled or rejected).
+//   - ALWAYS fulfills with an array of descriptor objects in input order:
+//       - `{ status: "fulfilled", value }`
+//       - `{ status: "rejected", reason }`
+//
+// When to use `Promise.allSettled` instead of `Promise.all`:
+//   - Independent dashboard widgets where 1 failing widget shouldn't crash the page.
+//   - Batch notifications/emails where you need a per-item success/failure report.
+
+async function section3() {
+  console.log("\n=== CONCEPT 3: Promise.allSettled Partial Outcomes ===");
+
+  const outcomes = await Promise.allSettled([
+    delayResolve("Users loaded", 10),
+    delayReject("Billing down", 15),
+    delayResolve("Metrics loaded", 5),
+  ]);
+
+  for (const item of outcomes) {
+    if (item.status === "fulfilled") {
+      console.log("  [OK]", item.value);
+    } else {
+      console.log("  [ERR]", item.reason.message);
+    }
+  }
+}
+
+// ============================================================================
+// CONCEPT 4: `Promise.race(iterable)` — First to Settle Wins
+// ============================================================================
+// Behavior:
+//   - Adopts the outcome (fulfillment OR rejection!) of whichever promise
+//     settles FIRST.
+//   - Classic use case: Adding a timeout deadline to an operation.
+//
+// Common Bug in `withTimeout` helpers:
+//   If `operation` finishes in 10ms and your timeout timer was 5000ms, forgetting
+//   `clearTimeout(timerId)` leaves a dangling timer holding the Node event loop
+//   alive for 5 seconds! Always clean up inside `.finally()`.
+
+function withTimeout(promise, ms, label = "Operation") {
+  let timerId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+  });
+
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    clearTimeout(timerId);
+  });
+}
+
+async function section4() {
+  console.log("\n=== CONCEPT 4: Promise.race & Clean Timeout Wrapper ===");
+
+  const fast = await withTimeout(delayResolve("fast-data", 10), 60, "FastAPI");
+  console.log("  FastAPI result:", fast);
+
+  try {
+    await withTimeout(delayResolve("too-slow", 60), 15, "SlowAPI");
+  } catch (err) {
+    console.log("  SlowAPI timeout caught:", err.message);
+  }
+}
+
+// ============================================================================
+// CONCEPT 5: `Promise.any(iterable)` — First to Fulfill Wins
+// ============================================================================
+// Behavior:
+//   - Ignores rejections as long as at least one promise might still fulfill.
+//   - Resolves with the value of the FIRST promise to FULFILL.
+//   - Only rejects if ALL promises reject — throwing an `AggregateError` whose
+//     `.errors` array holds every rejection reason in input order!
+//
+// Comparison Matrix:
+//   +--------------------+-------------------------+---------------------------+
+//   | Combinator         | Resolves When           | Rejects When              |
+//   +--------------------+-------------------------+---------------------------+
+//   | Promise.all        | ALL fulfill             | ANY rejects (fail-fast)   |
+//   | Promise.allSettled | ALL settle              | Never rejects             |
+//   | Promise.race       | FIRST settles (any)     | FIRST settles as rejected |
+//   | Promise.any        | FIRST fulfills          | ALL reject (AggregateErr) |
+//   +--------------------+-------------------------+---------------------------+
+
+async function section5() {
+  console.log("\n=== CONCEPT 5: Promise.any & AggregateError ===");
+
+  const firstSuccess = await Promise.any([
+    delayReject("Mirror-1 503", 5),
+    delayResolve("Mirror-2 OK", 20),
+    delayResolve("Mirror-3 OK", 35),
+  ]);
+  console.log("  First healthy mirror:", firstSuccess);
+
+  try {
+    await Promise.any([
+      delayReject("Mirror-1 down", 10),
+      delayReject("Mirror-2 down", 5),
+    ]);
+  } catch (err) {
+    console.log(
+      "  All rejected ->",
+      err.name,
+      "| errors:",
+      err.errors.map((e) => e.message)
+    );
+  }
+}
+
+// ============================================================================
+// CONCEPT 6: Empty-Iterable Edge Cases (`[]`) & Polyfills From Scratch
+// ============================================================================
+// Interviewers LOVE asking what each combinator does with an empty array `[]`:
+//
+//   +-------------------------+----------------------------------------------+
+//   | Call                    | Result                                       |
+//   +-------------------------+----------------------------------------------+
+//   | Promise.all([])         | Resolves immediately with `[]` (vacuous true)|
+//   | Promise.allSettled([])  | Resolves immediately with `[]`               |
+//   | Promise.any([])         | Rejects immediately with `AggregateError([])`|
+//   | Promise.race([])        | STAYS PENDING FOREVER! (No item can settle!) |
+//   +-------------------------+----------------------------------------------+
+//
+// Polyfill Checklist:
+//   - Accept any iterable (`Array.from(iterable)`).
+//   - Wrap every item with `Promise.resolve(item)` (handles raw primitives!).
+//   - Write results by index (`results[idx] = val`), NEVER `.push()`.
 
 function promiseAll(iterable) {
   return new Promise((resolve, reject) => {
@@ -122,24 +255,6 @@ function promiseAll(iterable) {
   });
 }
 
-async function demoQ3() {
-  console.log("\n--- Q3: Custom promiseAll preserves input order ---");
-  const out = await promiseAll([
-    delayResolve("slow-0", 30),
-    "sync-1",
-    delayResolve("fast-2", 5),
-  ]);
-  console.log("promiseAll output:", out);
-}
-
-// ============================================================================
-// Q4 (Coding): Polyfill `promiseAllSettled` and `promiseAny`
-// ============================================================================
-/*
- * Question: Implement `promiseAllSettled` and `promiseAny` (collecting all
- * rejection reasons in input order for `AggregateError`).
- */
-
 function promiseAllSettled(iterable) {
   const items = Array.from(iterable);
   if (items.length === 0) return Promise.resolve([]);
@@ -151,6 +266,14 @@ function promiseAllSettled(iterable) {
       )
     )
   );
+}
+
+function promiseRace(iterable) {
+  return new Promise((resolve, reject) => {
+    for (const item of iterable) {
+      Promise.resolve(item).then(resolve, reject);
+    }
+  });
 }
 
 function promiseAny(iterable) {
@@ -177,81 +300,120 @@ function promiseAny(iterable) {
   });
 }
 
-async function demoQ4() {
-  console.log("\n--- Q4: Custom promiseAllSettled & promiseAny ---");
-  const settled = await promiseAllSettled([delayResolve(1, 5), delayReject("fail", 10)]);
-  console.log("promiseAllSettled:", settled.map((x) => x.status));
+async function section6() {
+  console.log("\n=== CONCEPT 6: Empty [] Edge Cases & Custom Polyfills ===");
+  console.log("  all([]):", await Promise.all([]));
+  console.log("  allSettled([]):", await Promise.allSettled([]));
+
+  try {
+    await Promise.any([]);
+  } catch (err) {
+    console.log("  any([]):", err.name, "| errors.length:", err.errors.length);
+  }
+
+  let raceSettled = false;
+  Promise.race([]).then(() => {
+    raceSettled = true;
+  });
+  await delayResolve(null, 15);
+  console.log("  race([]) settled after 15ms?", raceSettled);
+
+  const customOut = await promiseAll([
+    delayResolve("p0", 20),
+    "sync1",
+    delayResolve("p2", 5),
+  ]);
+  console.log("  Custom promiseAll output:", customOut);
+}
+
+// ============================================================================
+// SECTION 7: Putting Everything Together
+// ============================================================================
+// Multi-region config loader:
+//   - Uses `Promise.any` + `withTimeout` to grab the fastest healthy replica.
+//   - Fires telemetry pings across 3 endpoints via `Promise.allSettled` so one
+//     dead telemetry sink never breaks startup.
+
+async function section7() {
+  console.log("\n=== SECTION 7: Putting Everything Together ===");
+
+  const fastestRegion = await withTimeout(
+    Promise.any([
+      delayReject("us-east timeout", 8),
+      delayResolve({ region: "eu-west", configVersion: 7 }, 18),
+      delayResolve({ region: "ap-south", configVersion: 7 }, 30),
+    ]),
+    100,
+    "ReplicaFetch"
+  );
+  console.log("  Bootstrapped config from:", fastestRegion);
+
+  const telemetry = await promiseAllSettled([
+    delayResolve("datadog:ok", 10),
+    delayReject("sentry:unreachable", 12),
+    delayResolve("prom:ok", 8),
+  ]);
+  console.log(
+    "  Telemetry statuses:",
+    telemetry.map((t) => (t.status === "fulfilled" ? t.value : t.reason.message))
+  );
+}
+
+// ============================================================================
+// SECTION 8: Connected Concepts — What to Study Next
+// ============================================================================
+//   1. Promise States & Chaining      (See 2.04)
+//   2. Async/Await & Error Handling   (See 2.06)
+//   3. Sequential vs Parallel Calls   (See 2.07)
+//   4. AbortController Cancellation   (See 2.09)
+
+// ============================================================================
+// SECTION 9: Test Your Understanding (Predict Output Before Running!)
+// ============================================================================
+// Q1: Which combinator stays pending forever when given `[]`?
+//     -> `Promise.race([])` (no element ever settles).
+//
+// Q2: In `Promise.all([slow(40ms), fast(5ms)])`, which index holds `"fast"`?
+//     -> Index 1! `Promise.all` preserves input order, not completion order.
+//
+// Q3: If `Promise.any([p1, p2])` rejects, what error type does it throw?
+//     -> `AggregateError`, with `.errors` holding all rejection reasons in order.
+//
+// Q4: Why is `Promise.resolve(p) === p` true when `p` is a Promise?
+//     -> The spec returns existing native Promises unchanged instead of wrapping.
+//
+// Q5: In `withTimeout`, why clear the `setTimeout` inside `.finally()`?
+//     -> To prevent dangling timers from leaking memory or keeping Node alive.
+//
+// Q6 (Coding): Verify our custom `promiseAny` and `promiseRace` polyfills behave
+//     identically to native combinators.
+
+async function section9() {
+  console.log("\n=== SECTION 9: Quiz Verification ===");
+
+  const raced = await promiseRace([
+    delayResolve("winner", 10),
+    delayReject("loser", 30),
+  ]);
+  console.log("Q6 promiseRace winner:", raced);
 
   try {
     await promiseAny([delayReject("e1", 10), delayReject("e2", 5)]);
   } catch (err) {
     console.log(
-      "promiseAny AggregateError:",
+      "Q6 promiseAny AggregateError:",
       err.errors.map((e) => e.message)
     );
   }
 }
 
-// ============================================================================
-// Q5 (Coding): Polyfill `promiseRace` & build `withTimeout(promise, ms)`
-// ============================================================================
-/*
- * Question: Build `promiseRace` and a clean `withTimeout` utility that clears its
- * timer when the main promise finishes early (avoiding dangling open timers).
- */
-
-function promiseRace(iterable) {
-  return new Promise((resolve, reject) => {
-    for (const item of iterable) {
-      Promise.resolve(item).then(resolve, reject);
-    }
-  });
-}
-
-function withTimeout(promise, ms, label = "Operation") {
-  let timerId;
-  const timeoutPromise = new Promise((_, reject) => {
-    timerId = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${ms}ms`));
-    }, ms);
-  });
-
-  return promiseRace([promise, timeoutPromise]).finally(() => {
-    clearTimeout(timerId);
-  });
-}
-
-async function demoQ5() {
-  console.log("\n--- Q5: promiseRace & withTimeout with timer cleanup ---");
-  const ok = await withTimeout(delayResolve("fast-data", 10), 50, "FastAPI");
-  console.log("Fast result:", ok);
-
-  try {
-    await withTimeout(delayResolve("too-slow", 60), 15, "SlowAPI");
-  } catch (err) {
-    console.log("Timeout caught:", err.message);
-  }
-}
-
-// ============================================================================
-// Q6 (Conceptual + Puzzle): `Promise.resolve(p)` identity preservation
-// ============================================================================
-/*
- * Question: What is `Promise.resolve(p) === p` when `p` is already a Promise,
- * vs `new Promise((r) => r(p)) === p`?
- *
- * Answer:
- * - `Promise.resolve(p)` returns `p` directly (same reference: `true`) if `p`
- *   is a native Promise.
- * - `new Promise(...)` ALWAYS creates a brand new Promise wrapper (`false`).
- */
-
-function demoQ6() {
-  console.log("\n--- Q6: Promise.resolve identity preservation ---");
-  const original = delayResolve("hello", 5);
-  console.log("Promise.resolve(original) === original:", Promise.resolve(original) === original);
-  console.log("new Promise((r) => r(original)) === original:", new Promise((r) => r(original)) === original);
-  return original;
-}
-
-runDemos([demoQ1, demoQ2, demoQ3, demoQ4, demoQ5, demoQ6]);
+runSections([
+  section1,
+  section2,
+  section3,
+  section4,
+  section5,
+  section6,
+  section7,
+  section9,
+]);

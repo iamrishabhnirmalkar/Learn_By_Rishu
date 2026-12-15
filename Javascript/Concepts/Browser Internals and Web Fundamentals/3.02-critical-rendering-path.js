@@ -289,7 +289,12 @@ console.log("\n=== CONCEPT 5: Preload Scanner Discovery Demo ===");
 console.log("\n=== CONCEPT 6: Browser Paint Timing Inspection (Guarded) ===");
 {
   function inspectCrpMetricsInBrowser() {
-    if (typeof performance === "undefined" || !performance.getEntriesByType) {
+    if (
+      typeof window === "undefined" ||
+      typeof document === "undefined" ||
+      typeof performance === "undefined" ||
+      !performance.getEntriesByType
+    ) {
       return { runtime: "Node.js (guarded)", info: "PerformancePaintTiming runs in a browser." };
     }
     return performance.getEntriesByType("paint").map((p) => ({

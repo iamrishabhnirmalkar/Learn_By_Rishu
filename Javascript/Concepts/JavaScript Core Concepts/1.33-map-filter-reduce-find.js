@@ -272,6 +272,16 @@ console.log("\n=== CONCEPT 6: Spec-Aware Polyfills ===");
 // ============================================================================
 // Real-world invoice processing pipeline combining `filter`, `map`, `find`,
 // and `reduce`.
+//
+// Concept Summary Table:
+//   +-------------+------------------------------+------------------------------+
+//   | Method      | Role                         | Key Gotcha                   |
+//   +-------------+------------------------------+------------------------------+
+//   | `map`       | 1-to-1 transform (length N)  | Passes `(el, i, arr)` to fn  |
+//   | `filter`    | Keep matching subset (0..N)  | Tests truthiness, skips holes|
+//   | `find`      | First match (short-circuits) | Visits holes as `undefined`  |
+//   | `reduce`    | Fold into any single value   | Always pass `initialValue`!  |
+//   +-------------+------------------------------+------------------------------+
 
 console.log("\n=== SECTION 7: Putting Everything Together ===");
 {

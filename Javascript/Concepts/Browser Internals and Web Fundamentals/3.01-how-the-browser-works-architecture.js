@@ -291,17 +291,20 @@ console.log("\n=== CONCEPT 5: Browser Engine Matrix & Runtime Guard ===");
   console.table(browserStacks);
 
   function inspectEnvironmentSafely() {
-    if (typeof navigator === "undefined" || typeof performance === "undefined") {
+    if (typeof window === "undefined" || typeof document === "undefined") {
       return {
-        runtime: "Node.js (browser globals guarded)",
+        runtime: "Node.js (browser DOM globals guarded)",
         hasDomBindings: false,
       };
     }
     return {
       runtime: "Browser",
-      userAgent: navigator.userAgent,
-      cores: navigator.hardwareConcurrency,
-      navType: performance.getEntriesByType("navigation")[0]?.type ?? "unknown",
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
+      cores: typeof navigator !== "undefined" ? navigator.hardwareConcurrency : "N/A",
+      navType:
+        typeof performance !== "undefined"
+          ? performance.getEntriesByType("navigation")[0]?.type ?? "unknown"
+          : "unknown",
     };
   }
   console.log("Current runtime inspection:", inspectEnvironmentSafely());

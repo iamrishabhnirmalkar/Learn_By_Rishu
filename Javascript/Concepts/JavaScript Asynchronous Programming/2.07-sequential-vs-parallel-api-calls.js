@@ -1,13 +1,32 @@
 /**
- * @Topic 2.7 Sequential vs Parallel API Calls
- * @Summary Compares sequential vs parallel async execution timing, highlights
- * accidental serialization bugs, implements a concurrency-limited worker pool,
- * and demonstrates staged fan-out and partial-failure handling.
+ * ============================================================================
+ * 2.7 Sequential vs Parallel API Calls — Complete Deep Explanation
+ * ============================================================================
+ *
+ * Let's understand async orchestration patterns from the perspective of a
+ * backend/frontend systems engineer — balancing latency, data dependencies,
+ * partial failures, and downstream rate limits.
+ *
+ * We will break this topic into 6 core concepts:
+ *   1. Dependent vs Independent Requests (Latency Math & Decision Criteria)
+ *   2. Sequential Execution (`for...of` + `await`) — Order & Dependency Chains
+ *   3. Parallel Execution (`Promise.all`) & The Accidental Serialization Bug
+ *   4. Handling Partial Failures Gracefully (`Promise.allSettled` + Fallbacks)
+ *   5. Concurrency Limiting (Worker Pool Pattern — Avoiding Thundering Herd)
+ *   6. Hybrid DAG Orchestration (Sequential Stages + Parallel Fan-Out)
+ *
+ * Followed by:
+ *   7. Putting Everything Together
+ *   8. Connected Concepts — What to Study Next
+ *   9. Test Your Understanding (Quiz + Runnable Verification)
+ *
+ * Run this file in Node.js:
+ *   node 2.07-sequential-vs-parallel-api-calls.js
  */
 
-async function runDemos(demos) {
-  for (const demo of demos) {
-    await demo();
+async function runSections(sections) {
+  for (const section of sections) {
+    await section();
   }
 }
 
@@ -21,88 +40,143 @@ function mockApi(endpoint, latencyMs, shouldFail = false) {
 }
 
 // ============================================================================
-// Q1 (Conceptual): When should API calls be sequential vs parallel?
+// CONCEPT 1: Dependent vs Independent Requests (Latency Math)
 // ============================================================================
-/*
- * Answer:
- * - Sequential: When Request B depends on data returned by Request A (e.g.,
- *   login -> token -> fetch profile), or when strict ordering/rate limits apply.
- *   Total latency ≈ sum(T1 + T2 + ... + Tn).
- * - Parallel: When requests are independent (e.g., dashboard widgets: user info
- *   + notifications + analytics).
- *   Total latency ≈ max(T1, T2, ..., Tn).
- */
+// Before writing `await`, ask ONE architectural question:
+//   "Does Request B actually NEED data returned by Request A?"
+//
+//   +-------------------+-------------------------------+---------------------+
+//   | Pattern           | Timeline                      | Total Latency       |
+//   +-------------------+-------------------------------+---------------------+
+//   | Sequential        | [--A--] -> [--B--] -> [--C--] | T_A + T_B + T_C     |
+//   | Parallel          | [--A--]                       | max(T_A, T_B, T_C)  |
+//   |                   | [--B--]                       |                     |
+//   |                   | [--C--]                       |                     |
+//   +-------------------+-------------------------------+---------------------+
+//
+// When Sequential IS Required:
+//   1. Data dependency: `/auth` returns a token needed by `/profile`.
+//   2. Strict ordering: bank ledger debits or ordered mutations.
+//   3. Strict rate limit of 1 request at a time.
 
-async function demoQ1() {
-  console.log("--- Q1: Sequential (dependent) vs Parallel (independent) ---");
+async function section1() {
+  console.log("=== CONCEPT 1: Dependent Sequential Chain ===");
   const auth = await mockApi("/auth", 15);
-  const profile = await mockApi(`/users/${auth.endpoint}`, 15);
-  console.log("Sequential dependent result:", profile.endpoint);
+  const profile = await mockApi(`/profile?token=${auth.endpoint}`, 15);
+  console.log("  Dependent chain completed:", profile.endpoint);
 }
 
 // ============================================================================
-// Q2 (Timing Comparison): Measure sequential `for...of` vs parallel `Promise.all`
+// CONCEPT 2: Sequential vs Parallel Wall-Clock Measurement
 // ============================================================================
-/*
- * Question: Given 3 independent 40ms API calls, compare total wall-clock time
- * between `for...of` with `await` and `Promise.all`.
- */
+// Three independent 30ms API calls:
+//   - Sequential (`for...of` with `await`): 30 + 30 + 30 ≈ 90ms
+//   - Parallel (`Promise.all(endpoints.map(...))`): max(30, 30, 30) ≈ 30ms!
+//
+// Notice that `endpoints.map(ep => mockApi(ep, 30))` starts ALL 3 requests
+// immediately in the synchronous `.map()` pass before `Promise.all` awaits them!
 
-async function demoQ2() {
-  console.log("\n--- Q2: Wall-clock timing comparison ---");
-  const endpoints = ["/a", "/b", "/c"];
+async function section2() {
+  console.log("\n=== CONCEPT 2: Sequential vs Parallel Timing ===");
+  const endpoints = ["/users", "/orders", "/alerts"];
 
   const seqStart = performance.now();
   const seqResults = [];
   for (const ep of endpoints) {
-    seqResults.push(await mockApi(ep, 35));
+    seqResults.push(await mockApi(ep, 30));
   }
   const seqMs = Math.round(performance.now() - seqStart);
 
   const parStart = performance.now();
-  const parResults = await Promise.all(endpoints.map((ep) => mockApi(ep, 35)));
+  const parResults = await Promise.all(endpoints.map((ep) => mockApi(ep, 30)));
   const parMs = Math.round(performance.now() - parStart);
 
-  console.log(`Sequential (${seqResults.length} calls): ~${seqMs}ms`);
-  console.log(`Parallel (${parResults.length} calls):   ~${parMs}ms`);
+  console.log(`  Sequential (${seqResults.length} calls): ~${seqMs}ms`);
+  console.log(`  Parallel   (${parResults.length} calls): ~${parMs}ms`);
 }
 
 // ============================================================================
-// Q3 (Tricky Bug): Accidental serialization in `async` functions
+// CONCEPT 3: The Accidental Serialization Bug (Eager Start vs Inline Await)
 // ============================================================================
-/*
- * Question: Spot the performance bug in:
- *   const user = await mockApi("/user", 30);
- *   const posts = await mockApi("/posts", 30);
- *
- * Answer:
- * - Even though `/posts` does NOT depend on `user`, awaiting `/user` on line 1
- *   pauses the function for 30ms before `/posts` even starts (60ms total).
- * - Fix: Kick off both promises first (or use `Promise.all`) so both run in
- *   parallel (~30ms total).
- */
+// One of the most common real-world performance bugs in `async/await` code:
+//
+//   // BUG: Accidental Serialization (~60ms!)
+//   const user  = await mockApi("/user", 30);
+//   const posts = await mockApi("/posts", 30); // waits unnecessarily!
+//
+// Fix Option A (Best): `const [user, posts] = await Promise.all([...])`
+// Fix Option B (Eager Start): Kick off both promises BEFORE awaiting either:
+//   const userPromise  = mockApi("/user", 30);
+//   const postsPromise = mockApi("/posts", 30);
+//   const user  = await userPromise;
+//   const posts = await postsPromise;
+//
+// Watch out! If `userPromise` can reject while you're awaiting `postsPromise`
+// first, prefer `Promise.all` so both rejections are attached immediately.
 
-async function demoQ3() {
-  console.log("\n--- Q3: Fixing accidental serialization ---");
+async function section3() {
+  console.log("\n=== CONCEPT 3: Fixing Accidental Serialization ===");
   const t0 = performance.now();
 
-  // Eager start: both requests are initiated immediately before any `await`
   const userPromise = mockApi("/user", 30);
   const postsPromise = mockApi("/posts", 30);
 
   const user = await userPromise;
   const posts = await postsPromise;
-  console.log(`Eager parallel took ~${Math.round(performance.now() - t0)}ms:`, user.endpoint, posts.endpoint);
+  console.log(
+    `  Eager parallel took ~${Math.round(performance.now() - t0)}ms:`,
+    user.endpoint,
+    posts.endpoint
+  );
 }
 
 // ============================================================================
-// Q4 (Coding): Implement a concurrency-limited pool (`runWithConcurrencyLimit`)
+// CONCEPT 4: Handling Partial Failures (`Promise.allSettled` & Fallbacks)
 // ============================================================================
-/*
- * Question: Firing 1,000 `Promise.all` requests at once can overwhelm a backend
- * or hit rate limits. Implement `runWithConcurrencyLimit(tasks, limit)` so at
- * most `limit` tasks run simultaneously, preserving result order.
- */
+// Problem with `Promise.all`:
+//   If 1 out of 5 dashboard widgets fails (e.g., `/recommendations` returns 500),
+//   `Promise.all` rejects the ENTIRE dashboard load!
+//
+// Two clean fixes:
+//   1. `Promise.allSettled(...)` -> inspect `status === "fulfilled"` vs `"rejected"`.
+//   2. Per-call `.catch(fallback)` -> `Promise.all([a, b.catch(() => [])])`
+//      when each widget has a known default fallback value.
+
+async function section4() {
+  console.log("\n=== CONCEPT 4: Partial Failures with Promise.allSettled ===");
+
+  const settled = await Promise.allSettled([
+    mockApi("/stats", 15),
+    mockApi("/broken-feed", 10, true),
+    mockApi("/notifications", 20),
+  ]);
+
+  const successes = settled
+    .filter((r) => r.status === "fulfilled")
+    .map((r) => r.value.endpoint);
+  const failures = settled
+    .filter((r) => r.status === "rejected")
+    .map((r) => r.reason.message);
+
+  console.log("  Succeeded:", successes);
+  console.log("  Failed   :", failures);
+}
+
+// ============================================================================
+// CONCEPT 5: Concurrency Limiting (Worker Pool Pattern)
+// ============================================================================
+// Why NOT always fire `Promise.all(1000Tasks)`?
+//   - Browsers limit concurrent connections per origin; Node/databases have
+//     connection pool caps; third-party APIs enforce rate limits (429)!
+//   - Firing 1,000 requests at once causes timeouts, memory spikes, and bans.
+//
+// Solution: A fixed pool of `N` concurrent workers pulling from a shared index!
+//
+//   Pool (limit = 2):
+//     Worker 1: [Task 0] -> [Task 2] -> [Task 4]
+//     Worker 2: [Task 1] -> [Task 3]
+//   Note: Because JS is single-threaded between `await` points, reading and
+//   incrementing `nextIndex` before `await` has ZERO data-race bugs!
 
 async function runWithConcurrencyLimit(taskFns, limit = 2) {
   const results = new Array(taskFns.length);
@@ -121,8 +195,8 @@ async function runWithConcurrencyLimit(taskFns, limit = 2) {
   return results;
 }
 
-async function demoQ4() {
-  console.log("\n--- Q4: Concurrency-limited batch execution (max 2 in-flight) ---");
+async function section5() {
+  console.log("\n=== CONCEPT 5: Concurrency-Limited Worker Pool (max 2) ===");
   let inFlight = 0;
   let maxObserved = 0;
 
@@ -136,52 +210,33 @@ async function demoQ4() {
 
   const t0 = performance.now();
   const out = await runWithConcurrencyLimit(tasks, 2);
-  console.log("Results:", out);
-  console.log(`Max concurrent: ${maxObserved} (limit 2), elapsed ~${Math.round(performance.now() - t0)}ms`);
+  console.log("  Ordered results:", out);
+  console.log(
+    `  Max concurrent observed: ${maxObserved} (limit 2) | elapsed ~${Math.round(
+      performance.now() - t0
+    )}ms`
+  );
 }
 
 // ============================================================================
-// Q5 (Coding): Partial failures in parallel calls (`Promise.allSettled`)
+// CONCEPT 6: Hybrid DAG Orchestration (Sequential Stages + Parallel Fan-Out)
 // ============================================================================
-/*
- * Question: How do you prevent one failing widget API call from crashing all
- * other parallel widget calls?
- *
- * Answer: Use `Promise.allSettled` (or attach individual `.catch()` fallbacks)
- * and separate fulfilled values from failed ones.
- */
+// Real APIs often form a Directed Acyclic Graph (DAG):
+//
+//                [/auth] (15ms)
+//                    |
+//              [/org/acme] (20ms)
+//             /      |       \
+//     [/members] [/billing] [/settings]  (25ms in parallel!)
+//
+// Total time = 15 + 20 + 25 = ~60ms instead of 15 + 20 + 25 + 25 + 25 = 110ms!
 
-async function demoQ5() {
-  console.log("\n--- Q5: Handling partial failures gracefully ---");
-  const calls = [
-    mockApi("/stats", 15),
-    mockApi("/broken-feed", 10, true),
-    mockApi("/notifications", 20),
-  ];
-
-  const settled = await Promise.allSettled(calls);
-  const successes = settled
-    .filter((r) => r.status === "fulfilled")
-    .map((r) => r.value.endpoint);
-  const failures = settled
-    .filter((r) => r.status === "rejected")
-    .map((r) => r.reason.message);
-
-  console.log("Succeeded:", successes, "| Failed:", failures);
-}
-
-// ============================================================================
-// Q6 (Coding): Hybrid DAG pattern (Sequential stage -> Parallel fan-out)
-// ============================================================================
-/*
- * Question: Fetch an organization first, then fetch its members, billing, and
- * settings in parallel using `org.id`.
- */
-
-async function demoQ6() {
-  console.log("\n--- Q6: Staged sequential + parallel fan-out ---");
+async function section6() {
+  console.log("\n=== CONCEPT 6: Hybrid Sequential + Parallel DAG ===");
   const t0 = performance.now();
-  const org = await mockApi("/org/acme", 20);
+
+  const auth = await mockApi("/auth", 15);
+  const org = await mockApi(`/org/acme?auth=${auth.endpoint}`, 20);
   const [members, billing, settings] = await Promise.all([
     mockApi(`${org.endpoint}/members`, 25),
     mockApi(`${org.endpoint}/billing`, 25),
@@ -189,10 +244,99 @@ async function demoQ6() {
   ]);
 
   console.log(
-    "Loaded:",
+    "  Loaded:",
     [members.endpoint, billing.endpoint, settings.endpoint],
-    `in ~${Math.round(performance.now() - t0)}ms (20 + 25 = ~45ms, not 95ms)`
+    `in ~${Math.round(performance.now() - t0)}ms`
   );
 }
 
-runDemos([demoQ1, demoQ2, demoQ3, demoQ4, demoQ5, demoQ6]);
+// ============================================================================
+// SECTION 7: Putting Everything Together
+// ============================================================================
+// Dashboard Loader combining:
+//   1. Sequential auth -> org lookup
+//   2. Parallel widgets via `Promise.allSettled`
+//   3. Concurrency-limited batch enrichment of item IDs
+//
+// Decision Table:
+//   +------------------------------+----------------------------------------+
+//   | Requirement                  | Pattern                                |
+//   +------------------------------+----------------------------------------+
+//   | Step B needs Step A's output | `await stepA(); await stepB();`        |
+//   | Independent, must all pass   | `await Promise.all([...])`             |
+//   | Independent, partial ok      | `await Promise.allSettled([...])`      |
+//   | Large batch / rate-limited   | `runWithConcurrencyLimit(tasks, N)`    |
+//   +------------------------------+----------------------------------------+
+
+async function section7() {
+  console.log("\n=== SECTION 7: Putting Everything Together ===");
+  const t0 = performance.now();
+
+  const org = await mockApi("/org/cyfuture", 15);
+  const widgets = await Promise.allSettled([
+    mockApi(`${org.endpoint}/summary`, 15),
+    mockApi(`${org.endpoint}/ads`, 10, true),
+  ]);
+  const enriched = await runWithConcurrencyLimit(
+    [101, 102, 103, 104].map((id) => () => mockApi(`/enrich/${id}`, 10)),
+    2
+  );
+
+  console.log(
+    "  Widgets ok:",
+    widgets.filter((w) => w.status === "fulfilled").length,
+    "| Enriched:",
+    enriched.map((e) => e.endpoint),
+    `| Total ~${Math.round(performance.now() - t0)}ms`
+  );
+}
+
+// ============================================================================
+// SECTION 8: Connected Concepts — What to Study Next
+// ============================================================================
+//   1. Promise Combinators             (See 2.05)
+//   2. Async/Await & Error Handling    (See 2.06)
+//   3. Fetch API & Axios Client Design (See 2.08)
+//   4. AbortController & Cancellation  (See 2.09)
+
+// ============================================================================
+// SECTION 9: Test Your Understanding (Predict Output Before Running!)
+// ============================================================================
+// Q1: Two independent API calls take 40ms and 60ms. What is total latency
+//     sequentially vs with `Promise.all`?
+//     -> ~100ms sequentially vs ~60ms in parallel.
+//
+// Q2: Spot the bug:
+//       const a = await fetchA();
+//       const b = await fetchB(); // doesn't depend on `a`!
+//     -> Accidental serialization; `fetchB` doesn't even start until `fetchA` finishes.
+//
+// Q3: In `runWithConcurrencyLimit`, why doesn't `let current = nextIndex; nextIndex += 1;`
+//     cause a race condition between workers?
+//     -> JS is single-threaded and run-to-completion between `await` points; no
+//        worker can interrupt another between those two synchronous lines.
+//
+// Q4: How do you prevent one failing widget from failing `Promise.all`?
+//     -> Use `Promise.allSettled` or attach `.catch(fallback)` per promise.
+//
+// Q5: Does `Promise.all` cancel remaining in-flight promises when one rejects?
+//     -> No! It rejects immediately, but other promises keep running unless aborted.
+//
+// Q6 (Coding): Verify `runWithConcurrencyLimit([])` handles empty task arrays cleanly.
+
+async function section9() {
+  console.log("\n=== SECTION 9: Quiz Verification ===");
+  const emptyOut = await runWithConcurrencyLimit([], 3);
+  console.log("Q6 Empty task list result:", emptyOut);
+}
+
+runSections([
+  section1,
+  section2,
+  section3,
+  section4,
+  section5,
+  section6,
+  section7,
+  section9,
+]);

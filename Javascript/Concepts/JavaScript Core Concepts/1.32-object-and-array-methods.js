@@ -248,6 +248,19 @@ console.log("\n=== CONCEPT 7: includes vs indexOf (NaN) & findLast ===");
 // SECTION 8: Putting Everything Together
 // ============================================================================
 // Normalize, group, sort immutably, and summarize a product catalog.
+//
+// Concept Summary Table:
+//   +---------------------------+----------------------------------------------+
+//   | Method                    | Purpose                                      |
+//   +---------------------------+----------------------------------------------+
+//   | `Object.keys/entries`     | Inspect own enumerable string properties     |
+//   | `Object.hasOwn(obj, k)`   | Safe own-key check (works on null-proto)     |
+//   | `Object.fromEntries`      | Rebuild object from `[k, v]` pairs or Map    |
+//   | `Object.groupBy` (ES2024) | Group iterable into null-proto object        |
+//   | `Array.isArray`           | Realm-safe array type detection              |
+//   | `toSorted` / `with`       | ES2023 non-mutating array transforms         |
+//   | `includes` / `findLast`   | `NaN`-safe membership & reverse search       |
+//   +---------------------------+----------------------------------------------+
 
 console.log("\n=== SECTION 8: Putting Everything Together ===");
 {

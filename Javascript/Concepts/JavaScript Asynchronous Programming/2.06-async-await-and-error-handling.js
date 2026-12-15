@@ -1,143 +1,112 @@
 /**
- * @Topic 2.6 Async/Await and Error Handling
- * @Summary Covers async/await mechanics, return vs return await, the async
- * Array.prototype.forEach trap, interleaving execution puzzles, Go-style error
- * tuples, and retry with exponential backoff.
+ * ============================================================================
+ * 2.6 Async/Await and Error Handling — Complete Deep Explanation
+ * ============================================================================
+ *
+ * Let's understand `async/await` not as magic syntax, but as coroutine-style
+ * Promise suspension built on top of Microtasks and Execution Contexts.
+ *
+ * We will break this topic into 6 core concepts:
+ *   1. `async` Functions Always Return a Promise
+ *   2. `await` Mechanics (Suspending Only the Enclosing Function + Microtask Resume)
+ *   3. Interleaving Execution Across Multiple `await` Boundaries
+ *   4. `try/catch/finally` & The `return promise` vs `return await promise` Trap
+ *   5. Loops & Collections (`forEach(async ...)` Trap vs `for...of` vs `Promise.all`)
+ *   6. Production Patterns: Early-Start Rejection Trap, `to()` Tuples & Retry Backoff
+ *
+ * Followed by:
+ *   7. Putting Everything Together
+ *   8. Connected Concepts — What to Study Next
+ *   9. Test Your Understanding (Quiz + Runnable Verification)
+ *
+ * Run this file in Node.js:
+ *   node 2.06-async-await-and-error-handling.js
  */
 
-async function runDemos(demos) {
-  for (const demo of demos) {
-    await demo();
+async function runSections(sections) {
+  for (const section of sections) {
+    await section();
   }
 }
 
 const wait = (ms, val) => new Promise((res) => setTimeout(() => res(val), ms));
 
 // ============================================================================
-// Q1 (Conceptual): How does `async/await` work and what does it always return?
+// CONCEPT 1: `async` Functions Always Return a Promise
 // ============================================================================
-/*
- * Answer:
- * - An `async` function ALWAYS returns a Promise. If it returns a non-Promise
- *   value `x`, JS wraps it in `Promise.resolve(x)`. If it throws, it returns a
- *   rejected Promise.
- * - `await expr` pauses ONLY the execution of the enclosing `async` function,
- *   returning control to the caller immediately. The remainder of the function
- *   runs as a microtask once `Promise.resolve(expr)` settles.
- */
+// Regardless of what you return inside an `async function`:
+//   - `return 42`           -> returns a Promise fulfilled with `42`.
+//   - `return Promise.resolve(42)` -> resolves to `42`.
+//   - `throw new Error("x")` -> returns a Promise REJECTED with that Error!
+//     (An `async` function NEVER throws synchronously to its caller!)
 
-async function demoQ1() {
-  console.log("--- Q1: async always returns a Promise ---");
+async function section1() {
+  console.log("=== CONCEPT 1: async Functions Always Return a Promise ===");
+
   async function getNumber() {
     return 42;
   }
+
+  async function throwAsync() {
+    throw new Error("Converted to rejected Promise");
+  }
+
   const p = getNumber();
-  console.log("Is Promise?", p instanceof Promise, "| Value:", await p);
+  console.log("getNumber() instanceof Promise?", p instanceof Promise);
+  console.log("Awaited value:", await p);
+
+  await throwAsync().catch((err) =>
+    console.log("throwAsync() returned rejected Promise:", err.message)
+  );
 }
 
 // ============================================================================
-// Q2 (Tricky Puzzle): `return promise` vs `return await promise` in `try/catch`
+// CONCEPT 2: What `await` Actually Does Internally
 // ============================================================================
-/*
- * Question: What happens when you `return rejectingPromise()` WITHOUT `await`
- * inside a `try/catch` block?
- *
- * Answer:
- * - `return rejectingPromise()` returns the rejected Promise directly WITHOUT
- *   suspending inside the `try` block, so the local `catch` block NEVER runs!
- * - `return await rejectingPromise()` pauses inside `try`, catches the rejection
- *   locally, and also preserves the async function frame in stack traces.
- */
+// Step-by-step when JS hits `const x = await expr;`:
+//   1. `expr` is evaluated SYNCHRONOUSLY.
+//   2. `expr` is coerced via `Promise.resolve(expr)` (so `await 5` works too!).
+//   3. ONLY the enclosing `async` function pauses and saves its execution state.
+//      Control IMMEDIATELY returns to the caller! (The Call Stack is NOT blocked!)
+//   4. When that Promise settles, the rest of the `async` function is queued as
+//      a MICROTASK on the Microtask Queue.
+//
+// Important: Even `await 123` (an already-known primitive) ALWAYS yields for at
+// least 1 microtask tick before the line after `await` executes!
 
-async function failAsync() {
-  await wait(10);
-  throw new Error("DB error");
-}
+async function section2() {
+  console.log("\n=== CONCEPT 2: await Yields Control & Resumes as Microtask ===");
+  const trace = [];
 
-async function missingAwait() {
-  try {
-    return failAsync(); // BUG: local catch is bypassed!
-  } catch (err) {
-    return `Handled inside missingAwait: ${err.message}`;
+  async function worker() {
+    trace.push("2. worker before await (sync)");
+    await 123; // Always yields at least 1 microtask tick!
+    trace.push("4. worker after await (microtask)");
   }
-}
 
-async function withReturnAwait() {
-  try {
-    return await failAsync(); // Caught locally!
-  } catch (err) {
-    return `Handled inside withReturnAwait: ${err.message}`;
-  }
-}
+  trace.push("1. caller before worker()");
+  const p = worker();
+  trace.push("3. caller right after worker() (did NOT block!)");
 
-async function demoQ2() {
-  console.log("\n--- Q2: return vs return await inside try/catch ---");
-  try {
-    await missingAwait();
-  } catch (err) {
-    console.log("Caller had to catch missingAwait():", err.message);
-  }
-  console.log(await withReturnAwait());
+  await p;
+  for (const step of trace) console.log(" ", step);
 }
 
 // ============================================================================
-// Q3 (Tricky Bug): Why does `array.forEach(async (item) => ...)` NOT await?
+// CONCEPT 3: Interleaving Two Concurrent `async` Functions
 // ============================================================================
-/*
- * Answer:
- * - `Array.prototype.forEach` invokes the callback synchronously in a loop and
- *   ignores its returned Promise. So code after `.forEach(...)` runs BEFORE any
- *   awaited step finishes!
- * - Fix:
- *   - Sequential: `for (const item of items) { await process(item); }`
- *   - Parallel: `await Promise.all(items.map((item) => process(item)))`
- */
+// Because each `await` suspends its function and schedules a microtask in FIFO
+// order, two concurrently invoked `async` functions interleave deterministically
+// at every `await` checkpoint!
 
-async function demoQ3() {
-  console.log("\n--- Q3: forEach async trap vs for...of / Promise.all ---");
-  const items = [1, 2, 3];
-  const brokenLog = [];
-
-  items.forEach(async (n) => {
-    await wait(10);
-    brokenLog.push(n);
-  });
-  console.log("Right after forEach (empty!):", brokenLog);
-
-  // Wait briefly so the dangling forEach callbacks finish before next step
-  await wait(20);
-
-  const seqLog = [];
-  for (const n of items) {
-    await wait(5);
-    seqLog.push(n);
-  }
-  console.log("After for...of (awaited sequentially):", seqLog);
-
-  const parLog = await Promise.all(items.map((n) => wait(5, n * 10)));
-  console.log("After Promise.all(map) (awaited in parallel):", parLog);
-}
-
-// ============================================================================
-// Q4 (Execution Order Puzzle): Interleaving two async functions at `await`
-// ============================================================================
-/*
- * Question: Trace the output of two concurrent `async` calls awaiting resolved values.
- *
- * Answer:
- * - `f1` logs "f1-start", hits `await 1` (suspends, queues microtask).
- * - `f2` logs "f2-start", hits `await 2` (suspends, queues microtask).
- * - Caller finishes sync step, then microtasks run FIFO: "f1-end" then "f2-end".
- */
-
-async function demoQ4() {
-  console.log("\n--- Q4: Interleaving async functions at await boundaries ---");
+async function section3() {
+  console.log("\n=== CONCEPT 3: Interleaving at await Checkpoints ===");
   const trace = [];
 
   async function task(name) {
     trace.push(`${name}-start`);
     await Promise.resolve();
-    trace.push(`${name}-after-1st-await`);
+    trace.push(`${name}-mid`);
     await Promise.resolve();
     trace.push(`${name}-end`);
   }
@@ -147,18 +116,112 @@ async function demoQ4() {
   trace.push("caller-sync");
 
   await Promise.all([p1, p2]);
-  console.log("Trace:", trace.join(" -> "));
+  console.log("  Interleaved trace:", trace.join(" -> "));
+  // A-start -> B-start -> caller-sync -> A-mid -> B-mid -> A-end -> B-end
 }
 
 // ============================================================================
-// Q5 (Coding): Go-style `[err, data]` wrapper + `retryWithBackoff`
+// CONCEPT 4: `return promise` vs `return await promise` in `try/catch`
 // ============================================================================
-/*
- * Question:
- * 1. Write `to(promise)` returning `[null, data]` or `[err, null]` so callers
- *    can handle errors without deeply nested `try/catch`.
- * 2. Write `retryWithBackoff(fn, maxRetries, baseDelayMs)` using async/await.
- */
+// THIS IS A CLASSIC PRODUCTION BUG:
+//
+//   try {
+//     return someAsyncCall(); // <-- MISSING `await`!
+//   } catch (err) {
+//     handleError(err);       // <-- NEVER RUNS if `someAsyncCall()` rejects!
+//   }
+//
+// Why?
+//   Without `await`, `return someAsyncCall()` returns the pending Promise
+//   OUT of the `try` block immediately! By the time that Promise rejects 10ms
+//   later, execution already exited the `try/catch`!
+//
+// Rule of Thumb:
+//   - Inside `try/catch` (or `try/finally`!): ALWAYS write `return await fn()`!
+//     It pauses inside `try`, catches rejections locally, runs `finally` AFTER
+//     the Promise settles (not prematurely!), and keeps stack traces intact!
+
+async function section4() {
+  console.log("\n=== CONCEPT 4: return vs return await in try/catch ===");
+
+  async function failDb() {
+    await wait(10);
+    throw new Error("DB connection lost");
+  }
+
+  async function brokenCatch() {
+    try {
+      return failDb(); // BUG: exits try block immediately!
+    } catch (err) {
+      return `Caught locally: ${err.message}`;
+    }
+  }
+
+  async function fixedCatch() {
+    try {
+      return await failDb(); // Pauses inside try -> catch works!
+    } catch (err) {
+      return `Caught locally: ${err.message}`;
+    }
+  }
+
+  try {
+    await brokenCatch();
+  } catch (err) {
+    console.log("  brokenCatch() bypassed local catch; caller caught:", err.message);
+  }
+  console.log("  fixedCatch() result:", await fixedCatch());
+}
+
+// ============================================================================
+// CONCEPT 5: The `array.forEach(async ...)` Trap
+// ============================================================================
+// Why does `items.forEach(async (item) => { await save(item); })` NOT wait?
+//   Because `Array.prototype.forEach` internally runs:
+//     for (let i = 0; i < len; i++) callback(arr[i], i, arr);
+//   It completely IGNORES the Promise returned by your `async` callback!
+//
+// Fix:
+//   - Need sequential order? -> `for (const item of items) { await fn(item); }`
+//   - Want parallel speed?   -> `await Promise.all(items.map((item) => fn(item)))`
+
+async function section5() {
+  console.log("\n=== CONCEPT 5: forEach(async) Trap vs for...of & Promise.all ===");
+  const items = [1, 2, 3];
+  const brokenLog = [];
+
+  items.forEach(async (n) => {
+    await wait(10);
+    brokenLog.push(n);
+  });
+  console.log("  Right after forEach (empty!):", brokenLog);
+  await wait(20); // Let dangling forEach callbacks finish before next demo
+
+  const seqLog = [];
+  for (const n of items) {
+    await wait(5);
+    seqLog.push(n);
+  }
+  console.log("  Sequential for...of:", seqLog);
+
+  const parLog = await Promise.all(items.map((n) => wait(5, n * 10)));
+  console.log("  Parallel Promise.all(map):", parLog);
+}
+
+// ============================================================================
+// CONCEPT 6: Production Error Handling Patterns
+// ============================================================================
+// 1. Early-Start Unhandled Rejection Trap:
+//    If you start two Promises early (`const p1 = failFast(); const p2 = slow();`)
+//    and `await p2` BEFORE `await p1`, `p1` rejects while you're paused on `p2`
+//    with NO rejection handler attached yet — triggering Node's
+//    `unhandledRejection`! Use `Promise.all([p1, p2])` or attach `.catch()`!
+//
+// 2. Go-Style `[err, data]` Wrapper (`to(promise)`):
+//    Avoids `let result;` mutable variables before `try/catch` blocks.
+//
+// 3. `retryWithBackoff(fn, maxRetries, baseDelayMs)`:
+//    Retries transient failures with exponential backoff (`base * 2**attempt`).
 
 async function to(promise) {
   try {
@@ -177,50 +240,137 @@ async function retryWithBackoff(fn, maxRetries = 3, baseDelayMs = 10) {
     } catch (err) {
       lastError = err;
       if (attempt === maxRetries) break;
-      const delay = baseDelayMs * 2 ** attempt;
-      await wait(delay);
+      await wait(baseDelayMs * 2 ** attempt);
     }
   }
   throw lastError;
 }
 
-async function demoQ5() {
-  console.log("\n--- Q5: to() error tuple & retryWithBackoff ---");
+async function section6() {
+  console.log("\n=== CONCEPT 6: Go-style to() Tuple & retryWithBackoff ===");
+
   let tries = 0;
   const flakyCall = async () => {
     tries += 1;
     await wait(5);
-    if (tries < 3) throw new Error(`Transient fail #${tries}`);
+    if (tries < 3) throw new Error(`Transient 503 (#${tries})`);
     return `Succeeded on attempt ${tries}`;
   };
 
   const [err, result] = await to(retryWithBackoff(flakyCall, 3, 10));
-  console.log("Result:", { err, result });
+  console.log("  [err, result]:", { err, result });
 }
 
 // ============================================================================
-// Q6 (Conceptual + Coding): `try/catch/finally` and avoiding unhandled rejections
+// SECTION 7: Putting Everything Together
 // ============================================================================
-/*
- * Answer:
- * - Always attach `.catch()` or `await` inside `try/catch` before any rejection
- *   occurs. Starting a promise early and awaiting it later (after another `await`)
- *   can trigger Node's `unhandledRejection` if the first promise rejects before
- *   you reach its `await`!
- */
+// Resilient Worker Job:
+//   - Acquires a lock, runs `retryWithBackoff` inside `try/catch`, uses `to()`
+//     for non-critical telemetry, and guarantees lock release in `finally`.
+//
+// Pattern Summary Table:
+//   +---------------------------+-------------------------------------------+
+//   | Situation                 | Best Practice                             |
+//   +---------------------------+-------------------------------------------+
+//   | Return Promise in try     | `return await promise`                    |
+//   | Sequential loop           | `for (const x of arr) await fn(x)`        |
+//   | Parallel loop             | `await Promise.all(arr.map(fn))`          |
+//   | Optional / clean errors   | `const [err, data] = await to(promise)`   |
+//   | Guaranteed cleanup        | `try { ... } finally { release(); }`      |
+//   +---------------------------+-------------------------------------------+
 
-async function demoQ6() {
-  console.log("\n--- Q6: Resource cleanup with try/catch/finally ---");
+async function section7() {
+  console.log("\n=== SECTION 7: Putting Everything Together ===");
   let lockHeld = true;
+  let attempts = 0;
+
   try {
-    await wait(5);
-    throw new Error("Simulated failure");
-  } catch (err) {
-    console.log("Handled error:", err.message);
+    const output = await retryWithBackoff(async () => {
+      attempts += 1;
+      await wait(5);
+      if (attempts === 1) throw new Error("Temporary lock contention");
+      return "Job-42 committed";
+    }, 2, 5);
+    console.log("  Primary job:", output);
+
+    const [metricErr] = await to(Promise.reject(new Error("Telemetry timeout")));
+    if (metricErr) console.log("  Ignored non-fatal telemetry:", metricErr.message);
   } finally {
     lockHeld = false;
-    console.log("Finally cleaned up lockHeld =", lockHeld);
+    console.log("  finally released lock -> lockHeld =", lockHeld);
   }
 }
 
-runDemos([demoQ1, demoQ2, demoQ3, demoQ4, demoQ5, demoQ6]);
+// ============================================================================
+// SECTION 8: Connected Concepts — What to Study Next
+// ============================================================================
+//   1. Promise States & Chaining      (See 2.04)
+//   2. Promise Combinators            (See 2.05)
+//   3. Sequential vs Parallel Calls   (See 2.07)
+//   4. Fetch API & Error Handling     (See 2.08)
+
+// ============================================================================
+// SECTION 9: Test Your Understanding (Predict Output Before Running!)
+// ============================================================================
+// Q1: Does an `async` function ever throw synchronously to its caller?
+//     -> No. Any `throw` inside an `async` function becomes a rejected Promise.
+//
+// Q2: Why does `await 10` still pause and resume asynchronously?
+//     -> `await` wraps `10` with `Promise.resolve(10)` and schedules the
+//        continuation on the Microtask Queue.
+//
+// Q3: When is `return await p` REQUIRED instead of `return p`?
+//     -> Inside `try/catch` (so local `catch` runs) and `try/finally` (so
+//        `finally` waits until `p` settles before running!).
+//
+// Q4: Why is `[1, 2, 3].forEach(async (n) => ...)` an anti-pattern?
+//     -> `.forEach()` ignores returned Promises and does not await iterations.
+//
+// Q5: What happens if you fire `p1 = fail(5ms)` and `p2 = ok(30ms)`, then
+//     `await p2` BEFORE `await p1`?
+//     -> `p1` rejects at 5ms with no handler attached yet (unhandledRejection!).
+//        Use `await Promise.all([p1, p2])` instead.
+//
+// Q6 (Coding): Verify `try/finally` timing with `return` vs `return await`.
+
+async function section9() {
+  console.log("\n=== SECTION 9: Quiz Verification ===");
+  const log = [];
+
+  async function withoutReturnAwait() {
+    try {
+      return wait(15, "done");
+    } finally {
+      log.push("finally-without-await (ran prematurely!)");
+    }
+  }
+
+  async function withReturnAwait() {
+    try {
+      return await wait(15, "done");
+    } finally {
+      log.push("finally-with-await (ran after wait!)");
+    }
+  }
+
+  const p1 = withoutReturnAwait();
+  log.push("after-call-1");
+  await p1;
+
+  const p2 = withReturnAwait();
+  log.push("after-call-2");
+  await p2;
+
+  console.log("Q6 Verified:", log.join(" -> "));
+}
+
+runSections([
+  section1,
+  section2,
+  section3,
+  section4,
+  section5,
+  section6,
+  section7,
+  section9,
+]);
